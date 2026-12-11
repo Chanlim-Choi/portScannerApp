@@ -1,13 +1,72 @@
 # Port Scanner (personal iOS build)
 
 A small nmap-inspired port scanner for your own iPhone, with no ads and nothing
-to pay for. It comes in two forms:
+to pay for. It comes in three forms:
 
-- **Web app** (below): your Mac runs the scanner and serves a page you open in
+- **iSH menu** (next section): real nmap in the free iSH app, driven by a
+  simple numbered menu. Scans from the phone itself, needs no Mac and no
+  re-signing; it is text-only and slower.
+- **Web app**: your Mac runs the scanner and serves a page you open in
   Safari. Nothing to install on the phone and no 7-day re-signing, but scans
   run from the Mac, so they cover the Mac's network.
 - **iPhone app**: built in Xcode and signed with a free Apple ID. It scans
   whatever network the phone is on, but must be re-installed every 7 days.
+
+## iSH menu (on the iPhone, no Mac needed)
+
+[iSH](https://apps.apple.com/app/ish-shell/id1436902243) is a free, open-source
+app that runs Alpine Linux on the iPhone. `portscan` puts a menu on top of
+nmap in it:
+
+```
+Port Scanner   network: 192.168.1.0/24
+  1  Find devices on my network
+  2  Quick scan a device (top 100 ports)
+  3  Standard scan (top 1000 ports)
+  4  Full scan (all ports, slow)
+  5  Custom ports
+  6  Change network
+  h  Help      q  Quit
+Choose:
+```
+
+### Install
+
+1. Install iSH from the App Store and open it once.
+2. On the iPhone, open
+   [github.com/Chanlim-Choi/portScannerApp](https://github.com/Chanlim-Choi/portScannerApp)
+   in Safari, scroll to this section and tap the copy button on this line:
+
+   ```
+   wget -qO- https://raw.githubusercontent.com/Chanlim-Choi/portScannerApp/main/iSH/install.sh | sh
+   ```
+
+3. Switch to iSH, tap and hold, choose Paste, and press Return. It installs
+   nmap (a few minutes) and the `portscan` command. If iSH's own package
+   server does not answer, it offers to switch to the standard Alpine mirror;
+   answer Y.
+4. Type `portscan` and press Return.
+
+### Use
+
+- Choose **1** first. The menu works out your network from your router's
+  address and asks you to confirm it. The first time, iOS asks whether iSH may
+  find devices on your local network: tap **Allow**, then press Return.
+- After the device list, type a device's number to quick-scan it, or use
+  **2** to **5** with a number, address or name. Open ports are listed with
+  their service names; **7** shows saved results.
+- Keep iSH on screen while it scans (iOS pauses apps in the background), and
+  turn off Auto-Lock for long scans. Ctrl (in iSH's key bar), then C, stops a
+  scan.
+- `.local` names do not work in iSH; use the device's address.
+
+### Limits
+
+iSH cannot send raw packets, so scans are TCP connect scans (`nmap -sT`):
+open, closed and filtered ports are found, but there is no SYN scan, UDP scan
+or OS detection. iSH emulates a PC processor in software, so scans are much
+slower than on a computer: a quick scan of one device takes seconds to a
+minute, all 65,535 ports can take an hour or more.
 
 ## Web app (Mac + any phone browser)
 

@@ -25,6 +25,21 @@ jobs:
       - name: Run unit tests
         run: swift test
 
+  ish-menu:
+    # The iSH menu in 32-bit Alpine, as shipped by iSH from the App Store
+    # (3.14) and its test builds (3.19).
+    name: iSH menu (32-bit Alpine ${{ matrix.alpine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        alpine: ['3.14', '3.19']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and drive the menu
+        run: docker run --rm --cap-add NET_ADMIN --platform linux/386 -v "$PWD/iSH:/src:ro" "alpine:${{ matrix.alpine }}" sh /src/test.sh
+
   ios-app:
     name: iOS app (unsigned)
     runs-on: macos-15

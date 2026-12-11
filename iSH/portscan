@@ -1,0 +1,737 @@
+#!/bin/sh
+# Port Scanner for iSH: a simple menu around nmap, so port scanning on the
+# iPhone needs no typing of nmap commands. Runs in iSH's Alpine Linux (or any
+# Linux with nmap). Install with iSH/install.sh, then type:  portscan
+#
+# iSH has no raw network access, so every scan is a TCP connect scan
+# (nmap -sT): open, closed and filtered ports are found, but not OS details.
+# Messages are kept narrow for an iPhone held upright.
+
+VERSION="1.1"
+DATA_DIR="${HOME:-/root}/.portscan"
+RESULTS_DIR="${HOME:-/root}/portscan-results"
+TMP_DIR="$DATA_DIR/tmp"
+NETWORK_FILE="$DATA_DIR/network"
+# The router seen when the network was saved; a different one later means
+# the phone moved to another Wi-Fi.
+ROUTER_FILE="$DATA_DIR/router"
+DEVICES_FILE="$DATA_DIR/devices"
+LAST_TARGET_FILE="$DATA_DIR/last-target"
+WARMED_FILE="$DATA_DIR/asked-local-network"
+# A few ports almost every device answers on (or refuses, which also shows it
+# is there): SSH, DNS, web, Windows, cameras, RDP, NAS, AirPlay, printers,
+# iPhones. A short list keeps the search fast on iSH.
+DISCOVERY_PORTS="22,53,80,443,445,554,3389,5000,7000,8080,9100,62078"
+# iOS limits how many files and connections an app may have open (often 256);
+# at most 96 probes at once stays well below that while keeping the search
+# fast. The device search also waits at most half a second for each answer,
+# plenty on a home network.
+PARALLEL="--max-parallelism 96"
+DISCOVERY_TIMING="--min-parallelism 64 --max-rtt-timeout 500ms"
+
+mkdir -p "$DATA_DIR" "$RESULTS_DIR"
+# Leftovers from a scan that was cut off (iSH closed) are removed at start.
+rm -rf "$TMP_DIR"
+mkdir -p "$TMP_DIR"
+
+if [ -t 1 ]; then
+    BOLD="$(printf '\033[1m')"; DIM="$(printf '\033[2m')"; RED="$(printf '\033[31m')"
+    GREEN="$(printf '\033[32m')"; YELLOW="$(printf '\033[33m')"; BLUE="$(printf '\033[34m')"
+    RESET="$(printf '\033[0m')"
+else
+    BOLD=""; DIM=""; RED=""; GREEN=""; YELLOW=""; BLUE=""; RESET=""
+fi
+
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s%s%s\n' "$YELLOW" "$*" "$RESET"; }
+fail() { printf '%s%s%s\n' "$RED" "$*" "$RESET"; }
+note() { printf '%s%s%s\n' "$DIM" "$*" "$RESET"; }
+
+pause() {
+    printf '\n%sPress Return for the menu.%s' "$DIM" "$RESET"
+    read -r _ || exit 0
+}
+
+# Reads one answer into $answer, without stray carriage returns or spaces
+# around it. Ends the program when input ends.
+ask() {
+    read -r answer || exit 0
+    answer="$(printf '%s' "$answer" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+}
+
+# Asks a yes/no question that defaults to yes. Returns 0 for yes, 1 for no,
+# and 2 for anything else (left in $answer, e.g. a typed network).
+confirm() {
+    printf '%s [Y/n] ' "$1"
+    ask
+    case "$answer" in
+        ''|y|Y|yes|Yes|YES) return 0 ;;
+        n|N|no|No|NO) return 1 ;;
+    esac
+    return 2
+}
+
+scratch_file() {
+    mktemp "$TMP_DIR/scan.XXXXXX"
+}
+
+format_time() {
+    if [ "$1" -lt 60 ]; then
+        printf '%s s' "$1"
+    else
+        printf '%s min %s s' "$(( $1 / 60 ))" "$(( $1 % 60 ))"
+    fi
+}
+
+# --- nmap ----------------------------------------------------------------
+
+# iSH has no raw sockets and no netlink. nmap run as root assumes raw access
+# and stops at "cannot create AF_NETLINK socket"; told it is unprivileged it
+# makes plain TCP connections, which work. It replaces itself with nmap
+# (exec), so stopping the background job stops nmap itself.
+run_nmap() {
+    exec nmap --unprivileged "$@"
+}
+
+# Runs nmap in the background with all its output in the log file $1, and
+# says it is still working every 15 seconds (nmap itself only reports at the
+# end when it is not writing to a screen). Ctrl-C stops the scan.
+run_with_progress() {
+    log="$1"; shift
+    ( run_nmap "$@" ) > "$log" 2>&1 &
+    job=$!
+    stopped=0
+    trap 'kill "$job" 2>/dev/null; stopped=1' INT
+    seconds=0
+    while kill -0 "$job" 2>/dev/null; do
+        sleep 1
+        seconds=$(( seconds + 1 ))
+        if [ $(( seconds % 15 )) -eq 0 ] && kill -0 "$job" 2>/dev/null; then
+            say "  still working, $(format_time "$seconds")"
+        fi
+    done
+    wait "$job" 2>/dev/null
+    trap - INT
+    if [ "$stopped" = "1" ]; then
+        say ""
+        warn "Stopped."
+        return 1
+    fi
+    return 0
+}
+
+# Shows why a scan failed: nmap's error lines, or else its last lines,
+# leaving out the harmless warning iSH causes for every connection.
+show_errors() {
+    log="$1"; target="$2"
+    useful="$(grep -v -e "Problem binding" -e "socket_bindtodevice" -e "Strange read error" \
+        -e "^Starting Nmap" -e "^Nmap done" -e "^Note: Host seems down" "$log" 2>/dev/null)"
+    reasons="$(printf '%s\n' "$useful" \
+        | grep -iE "failed to resolve|unable|error|not permitted|denied|couldn't|cannot|illegal|invalid|requires root" | head -4)"
+    [ -z "$reasons" ] && reasons="$(printf '%s\n' "$useful" | grep -v '^[[:space:]]*$' | tail -3)"
+    printf '%s\n' "$reasons" | sed 's/^/  /'
+    case "$target" in
+        *.local)
+            say ""
+            say "iSH cannot look up .local names."
+            say "Use the device's address instead"
+            say "(option 1 lists them)."
+            ;;
+    esac
+}
+
+# --- network -------------------------------------------------------------
+
+valid_ipv4() {
+    [ -n "$1" ] || return 1
+    printf '%s\n' "$1" | awk -F. '
+        NF != 4 { exit 1 }
+        { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1 }
+    '
+}
+
+private_ipv4() {
+    case "$1" in
+        10.*|192.168.*) return 0 ;;
+        172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+    esac
+    return 1
+}
+
+# Turns an address and prefix into its network block, e.g. 192.168.1.23 24 -> 192.168.1.0/24.
+network_block() {
+    printf '%s %s\n' "$1" "$2" | awk '{
+        split($1, o, "."); prefix = $2
+        value = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+        size = 2 ^ (32 - prefix)
+        value = int(value / size) * size
+        printf "%d.%d.%d.%d/%d\n", int(value / 16777216) % 256, int(value / 65536) % 256, int(value / 256) % 256, value % 256, prefix
+    }'
+}
+
+# The first device address of a block (the router, usually): 192.168.1.0/24 -> 192.168.1.1.
+first_host() {
+    printf '%s\n' "$1" | awk -F/ '{
+        split($1, o, "."); prefix = $2
+        value = ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+        if (prefix < 31) value = value + 1
+        printf "%d.%d.%d.%d\n", int(value / 16777216) % 256, int(value / 65536) % 256, int(value / 256) % 256, value % 256
+    }'
+}
+
+# True when the address $1 lies in the block $2.
+in_network() {
+    [ "$(network_block "$1" "${2#*/}")" = "$2" ]
+}
+
+valid_network() {
+    case "$1" in
+        */*) ;;
+        *) return 1 ;;
+    esac
+    address="${1%/*}"; prefix="${1#*/}"
+    valid_ipv4 "$address" || return 1
+    case "$prefix" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$prefix" -ge 16 ] && [ "$prefix" -le 32 ]
+}
+
+# Turns what the user typed into a network block: a block stays as it is
+# (normalised), a plain address becomes the 256 addresses around it.
+to_network() {
+    if valid_network "$1"; then
+        network_block "${1%/*}" "${1#*/}"
+    elif valid_ipv4 "$1"; then
+        network_block "$1" 24
+    fi
+}
+
+# This device's IPv4 address and prefix from the network tools, as
+# "address prefix". These work on normal Linux but not inside iSH.
+interface_address() {
+    found=""
+    if command -v ip >/dev/null 2>&1; then
+        found="$(ip -4 -o addr show 2>/dev/null | awk '$4 !~ /^127\./ && $4 !~ /^169\.254\./ { split($4, a, "/"); print a[1], a[2]; exit }')"
+    fi
+    if [ -z "$found" ] && command -v ifconfig >/dev/null 2>&1; then
+        found="$(ifconfig 2>/dev/null | awk '
+            /inet / {
+                address = ""; mask = ""
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "inet") address = $(i + 1)
+                    if ($i ~ /^addr:/) { address = $i; sub(/^addr:/, "", address) }
+                    if ($i == "netmask") mask = $(i + 1)
+                    if ($i ~ /^Mask:/) { mask = $i; sub(/^Mask:/, "", mask) }
+                }
+                if (address != "" && address !~ /^127\./ && address !~ /^169\.254\./) { print address, mask; exit }
+            }' | awk '{
+                prefix = 24
+                if ($2 != "") { prefix = 0; n = split($2, m, "."); for (i = 1; i <= n; i++) { d = m[i] + 0; while (d > 0) { prefix += d % 2; d = int(d / 2) } } }
+                print $1, prefix
+            }')"
+    fi
+    printf '%s' "$found"
+}
+
+# The network the tools report (not in iSH), limited to the 256 addresses
+# around this device on large networks.
+interface_network() {
+    detected="$(interface_address)"
+    [ -z "$detected" ] && return
+    set -- $detected
+    if valid_ipv4 "$1" && [ -n "$2" ]; then
+        prefix="$2"
+        [ "$prefix" -lt 24 ] && prefix=24
+        network_block "$1" "$prefix"
+    fi
+}
+
+# The router's address as iSH copies it from iOS into /etc/resolv.conf (the
+# DNS server is usually the router). Only private addresses count.
+router_address() {
+    awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf 2>/dev/null | while read -r server; do
+        if valid_ipv4 "$server" && private_ipv4 "$server"; then
+            printf '%s' "$server"
+            break
+        fi
+    done
+}
+
+saved_network() {
+    cat "$NETWORK_FILE" 2>/dev/null
+}
+
+save_network() {
+    printf '%s\n' "$1" > "$NETWORK_FILE"
+    router_address > "$ROUTER_FILE"
+    say "Network set to ${BOLD}$1${RESET}."
+}
+
+# Offers a guessed network, explaining how to check it. Saves the choice;
+# returns 1 if the user wants to type one instead.
+offer_network() {
+    guess="$1"; reason="$2"
+    say ""
+    say "$reason"
+    say "So your network is probably"
+    say "${BOLD}$guess${RESET}."
+    note "(To check: Settings > Wi-Fi > (i) next to"
+    note "your network. The IP Address should start"
+    note "with $(printf '%s' "$guess" | cut -d. -f1-3).)"
+    confirm "Use it?"
+    case $? in
+        0) save_network "$guess"; return 0 ;;
+        2)
+            typed="$(to_network "$answer")"
+            if [ -n "$typed" ]; then
+                save_network "$typed"
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+# Makes sure there is a network to search, checking that the phone has not
+# moved to another Wi-Fi since it was saved (its router changed). A network
+# the user typed on purpose is kept while the router stays the same.
+# Returns 1 if cancelled.
+require_network() {
+    saved="$(saved_network)"
+    router="$(router_address)"
+    if [ -n "$saved" ]; then
+        saved_router="$(cat "$ROUTER_FILE" 2>/dev/null)"
+        if [ -n "$router" ] && [ "$router" != "$saved_router" ] && ! in_network "$router" "$saved"; then
+            say ""
+            warn "You may be on a different Wi-Fi now."
+            if ! offer_network "$(network_block "$router" 24)" "Your router now seems to be $router."; then
+                # Remember this router, so the question is not asked again.
+                printf '%s\n' "$router" > "$ROUTER_FILE"
+                say "Keeping $saved."
+            fi
+        fi
+        return 0
+    fi
+    detected="$(interface_network)"
+    if [ -n "$detected" ]; then
+        save_network "$detected"
+        return 0
+    fi
+    if [ -n "$router" ]; then
+        offer_network "$(network_block "$router" 24)" "Your router seems to be $router." && return 0
+    fi
+    ask_network
+}
+
+ask_network() {
+    say ""
+    say "Type your network, for example"
+    say "${BOLD}192.168.1.0/24${RESET}, or this iPhone's address"
+    say "(Settings > Wi-Fi > (i) > IP Address)."
+    note "Return cancels."
+    while :; do
+        printf 'Network: '
+        ask
+        [ -z "$answer" ] && return 1
+        network="$(to_network "$answer")"
+        if [ -n "$network" ]; then
+            prefix="${network#*/}"
+            if [ "$prefix" -lt 24 ]; then
+                warn "That is $(( 1 << (32 - prefix) )) addresses: searching it"
+                warn "takes a long time on iSH."
+            fi
+            save_network "$network"
+            return 0
+        fi
+        fail "Type an address like 192.168.1.23 or a"
+        fail "block like 192.168.1.0/24 (/16 to /32)."
+    done
+}
+
+change_network() {
+    suggestion="$(interface_network)"
+    if [ -z "$suggestion" ]; then
+        router="$(router_address)"
+        [ -n "$router" ] && suggestion="$(network_block "$router" 24)"
+    fi
+    if [ -n "$suggestion" ]; then
+        offer_network "$suggestion" "This iPhone seems to be on $suggestion." && return
+    fi
+    ask_network || {
+        saved="$(saved_network)"
+        [ -n "$saved" ] && say "Keeping $saved."
+    }
+}
+
+# iOS asks once whether iSH may reach devices on the local network, and
+# connections made before the answer fail without a word. A ping makes iOS
+# ask now; then this waits until the user has answered.
+ask_for_local_network() {
+    [ -f "$WARMED_FILE" ] && return
+    target="$(router_address)"
+    if [ -z "$target" ] && [ -n "$(saved_network)" ]; then
+        target="$(first_host "$(saved_network)")"
+    fi
+    [ -z "$target" ] && return
+    say ""
+    say "${BOLD}iSH needs Local Network access to scan.${RESET}"
+    say "If iOS asks now, tap ${BOLD}Allow${RESET}."
+    ping -c 1 -W 2 "$target" >/dev/null 2>&1
+    printf 'Press Return when done (or if nothing\nappeared). '
+    read -r _ || exit 0
+    touch "$WARMED_FILE"
+}
+
+permission_hint() {
+    note "If scans never find anything, check that"
+    note "Settings > Privacy & Security > Local"
+    note "Network > iSH is on."
+}
+
+# --- results -------------------------------------------------------------
+
+# Reads nmap's grepable output and prints one line per open port:
+#   host<TAB>port<TAB>state<TAB>service
+parse_ports() {
+    awk -F '\t' '
+        /^Host: / {
+            host = $1; sub(/^Host: /, "", host); sub(/ \(\)$/, "", host)
+            for (i = 2; i <= NF; i++) {
+                if ($i !~ /^Ports: /) continue
+                list = $i; sub(/^Ports: /, "", list)
+                n = split(list, entries, ", ")
+                for (j = 1; j <= n; j++) {
+                    split(entries[j], f, "/")
+                    printf "%s\t%s\t%s\t%s\n", host, f[1], f[2], f[5]
+                }
+            }
+        }
+    ' "$1"
+}
+
+# Prints "address<TAB>name" for every host that is up.
+parse_hosts() {
+    awk -F '\t' '
+        /^Host: / && /Status: Up/ {
+            host = $1; sub(/^Host: /, "", host)
+            address = host; sub(/ .*$/, "", address)
+            name = ""
+            if (match(host, /\(.*\)/)) name = substr(host, RSTART + 1, RLENGTH - 2)
+            printf "%s\t%s\n", address, name
+        }
+    ' "$1"
+}
+
+# Prints open ports as a table: host heading, then port, state, service.
+port_table() {
+    awk -F '\t' -v bold="$1" -v reset="$2" '
+        $1 != host { if (host != "") print ""; host = $1; print "  " bold host reset; printf "  %-10s %-6s %s\n", "PORT", "STATE", "SERVICE" }
+        { printf "  %-10s %-6s %s\n", $2 "/tcp", $3, $4 }
+    ' "$3"
+}
+
+device_table() {
+    awk -F '\t' -v dim="$1" -v reset="$2" '
+        { printf "  %2d  %-15s %s\n", NR, $1, ($2 == "" ? dim "(no name)" reset : $2) }
+    ' "$3"
+}
+
+# Saves a readable copy of a result, with a heading.
+save_copy() {
+    name="$1"; heading="$2"; text_file="$3"
+    copy="$RESULTS_DIR/$(date +%Y-%m-%d_%H%M%S)_$name.txt"
+    { printf '%s\n%s\n\n' "$heading" "$(date '+%Y-%m-%d %H:%M')"; cat "$text_file"; } > "$copy" 2>/dev/null \
+        && say "" && note "Saved; see menu option 7."
+}
+
+# --- actions -------------------------------------------------------------
+
+find_devices() {
+    require_network || return
+    network="$(saved_network)"
+    ask_for_local_network
+    say ""
+    say "${BOLD}Looking for devices on $network${RESET}"
+    note "On iSH this can take a few minutes. Keep"
+    note "iSH on screen (for long scans, turn off"
+    note "Auto-Lock). Ctrl-C stops it."
+    output="$(scratch_file)"
+    started="$(date +%s)"
+    # shellcheck disable=SC2086
+    if ! run_with_progress "$output.log" -sn -PS"$DISCOVERY_PORTS" -T4 --max-retries 1 $PARALLEL $DISCOVERY_TIMING -oG "$output" "$network"; then
+        rm -f "$output" "$output.log"
+        pause
+        return
+    fi
+    elapsed="$(format_time $(( $(date +%s) - started )))"
+    parse_hosts "$output" > "$output.hosts"
+    count="$(wc -l < "$output.hosts" | tr -d ' ')"
+    say ""
+    if [ "$count" = "0" ] && ! grep -q "^# Nmap done" "$output"; then
+        fail "nmap could not run the search:"
+        show_errors "$output.log" "$network"
+        rm -f "$output" "$output.log" "$output.hosts"
+        pause
+        return
+    fi
+    if [ "$count" = "0" ]; then
+        warn "No devices answered ($elapsed)."
+        say "Check that this iPhone is on Wi-Fi and"
+        say "that the network above is right."
+        permission_hint
+        rm -f "$output" "$output.log" "$output.hosts"
+        pause
+        return
+    fi
+    mv "$output.hosts" "$DEVICES_FILE"
+    say "${GREEN}Found $count device(s)${RESET} in $elapsed:"
+    device_table "$DIM" "$RESET" "$DEVICES_FILE"
+    device_table "" "" "$DEVICES_FILE" > "$output.text"
+    save_copy "devices" "Devices on $network" "$output.text"
+    rm -f "$output" "$output.log" "$output.text"
+
+    # Straight on to a scan: type a number from the list.
+    say ""
+    printf 'Type a number to quick-scan that device,\nor Return for the menu: '
+    ask
+    case "$answer" in
+        ''|*[!0-9]*) return ;;
+    esac
+    picked="$(awk -F '\t' -v n="$answer" 'NR == n { print $1 }' "$DEVICES_FILE")"
+    if [ -z "$picked" ]; then
+        fail "There is no device number $answer."
+        pause
+        return
+    fi
+    printf '%s\n' "$picked" > "$LAST_TARGET_FILE"
+    run_scan "Quick scan" "$picked" -F
+    pause
+}
+
+# Asks which device to scan. Accepts a number from the last device list, an
+# address, a host name or a range. Prints the target, or nothing to cancel.
+choose_target() {
+    last="$(cat "$LAST_TARGET_FILE" 2>/dev/null)"
+    if [ -s "$DEVICES_FILE" ]; then
+        say "" >&2
+        say "Devices found last time:" >&2
+        device_table "$DIM" "$RESET" "$DEVICES_FILE" >&2
+    fi
+    say "" >&2
+    say "Device number, address or name" >&2
+    if [ -n "$last" ]; then
+        printf '(Return: %s, q: cancel): ' "$last" >&2
+    else
+        printf '(q: cancel): ' >&2
+    fi
+    ask
+    case "$answer" in
+        q|Q) return ;;
+    esac
+    [ -z "$answer" ] && answer="$last"
+    [ -z "$answer" ] && return
+    case "$answer" in
+        *[!0-9]*) ;;
+        *)
+            # A plain number picks a device from the last list.
+            if [ ! -s "$DEVICES_FILE" ]; then
+                fail "There is no device list yet. Choose 1" >&2
+                fail "to find devices, or type an address." >&2
+                return
+            fi
+            picked="$(awk -F '\t' -v n="$answer" 'NR == n { print $1 }' "$DEVICES_FILE")"
+            if [ -z "$picked" ]; then
+                fail "There is no device number $answer." >&2
+                return
+            fi
+            answer="$picked"
+            ;;
+    esac
+    case "$answer" in
+        -*|*[!0-9A-Za-z.:/,*_-]*)
+            fail "\"$answer\" is not an address or name." >&2
+            return
+            ;;
+    esac
+    printf '%s\n' "$answer" > "$LAST_TARGET_FILE"
+    printf '%s' "$answer"
+}
+
+# Port lists like 22,80,443 or 1-1024: each port 1 to 65535, ranges in order.
+valid_ports() {
+    case "$1" in
+        ''|*[!0-9,-]*) return 1 ;;
+    esac
+    printf '%s\n' "$1" | awk -F, '{
+        for (i = 1; i <= NF; i++) {
+            n = split($i, r, "-")
+            if (n == 1) { if (r[1] == "" || r[1] < 1 || r[1] > 65535) exit 1 }
+            else if (n == 2) { if (r[1] == "" || r[2] == "" || r[1] < 1 || r[2] > 65535 || r[1] + 0 > r[2] + 0) exit 1 }
+            else exit 1
+        }
+    }'
+}
+
+run_scan() {
+    label="$1"; target="$2"; shift 2
+    ask_for_local_network
+    say ""
+    say "${BOLD}$label: $target${RESET}"
+    note "Ctrl-C stops it."
+    output="$(scratch_file)"
+    started="$(date +%s)"
+    # shellcheck disable=SC2086
+    if ! run_with_progress "$output.log" -sT -Pn -T4 $PARALLEL --open -oG "$output" "$@" "$target"; then
+        rm -f "$output" "$output.log"
+        return
+    fi
+    elapsed="$(format_time $(( $(date +%s) - started )))"
+    parse_ports "$output" > "$output.ports"
+    say ""
+    if [ ! -s "$output.ports" ]; then
+        if ! grep -q "^# Nmap done" "$output" || grep -qE "Failed to resolve|Nmap done: 0 IP addresses" "$output.log"; then
+            fail "The scan could not run:"
+            show_errors "$output.log" "$target"
+        else
+            say "No open ports found ($elapsed)."
+            say "The device may be off, or a firewall may"
+            say "hide its ports."
+            permission_hint
+        fi
+    else
+        count="$(wc -l < "$output.ports" | tr -d ' ')"
+        say "${GREEN}$count open port(s)${RESET} in $elapsed:"
+        say ""
+        port_table "$BOLD" "$RESET" "$output.ports"
+        port_table "" "" "$output.ports" > "$output.text"
+        save_copy "scan-$(printf '%s' "$target" | tr -c '0-9A-Za-z.-' '_')" "$label of $target" "$output.text"
+    fi
+    rm -f "$output" "$output.ports" "$output.log" "$output.text"
+}
+
+scan() {
+    label="$1"; shift
+    target="$(choose_target)"
+    [ -z "$target" ] && return
+    run_scan "$label" "$target" "$@"
+}
+
+custom_scan() {
+    say ""
+    say "Ports to scan, for example ${BOLD}22,80,443${RESET}"
+    say "or ${BOLD}1-1024${RESET} (Return cancels):"
+    printf 'Ports: '
+    ask
+    ports="$(printf '%s' "$answer" | tr -d ' ')"
+    [ -z "$ports" ] && return
+    if ! valid_ports "$ports"; then
+        fail "Ports are numbers from 1 to 65535, like"
+        fail "22,80,443 or 1-1024."
+        return
+    fi
+    scan "Ports $ports" -p "$ports"
+}
+
+saved_results() {
+    list="$(ls -1t "$RESULTS_DIR" 2>/dev/null | head -10)"
+    if [ -z "$list" ]; then
+        say ""
+        say "No saved results yet."
+        return
+    fi
+    say ""
+    say "${BOLD}Saved results${RESET} (newest first):"
+    printf '%s\n' "$list" | awk '{ printf "  %2d  %s\n", NR, $0 }'
+    printf 'Number to show (Return: menu): '
+    ask
+    case "$answer" in
+        ''|*[!0-9]*) return ;;
+    esac
+    file="$(printf '%s\n' "$list" | sed -n "${answer}p")"
+    if [ -n "$file" ] && [ -f "$RESULTS_DIR/$file" ]; then
+        say ""
+        cat "$RESULTS_DIR/$file"
+    else
+        fail "There is no result number $answer."
+    fi
+}
+
+show_help() {
+    cat <<EOF
+
+${BOLD}Port Scanner for iSH $VERSION${RESET}
+
+1  Finds the devices on your Wi-Fi and
+   lists them by number.
+2  Checks the 100 most common ports of
+   one device (seconds to a minute).
+3  Checks the 1000 most common ports
+   (a few minutes).
+4  Checks all 65535 ports (an hour or
+   more on iSH).
+5  Checks the ports you type.
+6  Sets the network to search.
+7  Shows saved results.
+
+For a device, type its number from the
+last list, its address (192.168.1.10) or
+its name.
+
+Stop a scan: Ctrl (in the bar above the
+keyboard), then C.
+
+Keep iSH on screen while it scans; turn
+off Auto-Lock for long scans (Settings >
+Display & Brightness).
+
+iSH needs Local Network access: Settings
+> Privacy & Security > Local Network.
+
+Only scan networks and devices you are
+allowed to test.
+EOF
+}
+
+# --- menu ----------------------------------------------------------------
+
+if ! command -v nmap >/dev/null 2>&1; then
+    fail "nmap is not installed. Run:"
+    fail "  apk add nmap"
+    exit 1
+fi
+
+case "$1" in
+    -h|--help) show_help; exit 0 ;;
+    -v|--version) say "portscan $VERSION"; exit 0 ;;
+esac
+
+while :; do
+    network="$(saved_network)"
+    [ -z "$network" ] && network="$(interface_network)"
+    say ""
+    say "${BOLD}${BLUE}Port Scanner${RESET}  ${DIM}${network:-network not set}${RESET}"
+    say "  1  Find devices on my network"
+    say "  2  Quick scan (top 100 ports)"
+    say "  3  Standard scan (top 1000)"
+    say "  4  Full scan (all ports, slow)"
+    say "  5  Custom ports"
+    say "  6  Change network"
+    say "  7  Saved results"
+    say "  h  Help     q  Quit"
+    printf 'Choose: '
+    ask
+    case "$answer" in
+        1) find_devices ;;
+        2) scan "Quick scan" -F; pause ;;
+        3) scan "Standard scan" --top-ports 1000; pause ;;
+        4) scan "Full scan" -p-; pause ;;
+        5) custom_scan; pause ;;
+        6) change_network ;;
+        7) saved_results; pause ;;
+        h|H|help|'?') show_help; pause ;;
+        q|Q|quit|exit) exit 0 ;;
+        '') ;;
+        *) fail "Type a number from the menu." ;;
+    esac
+done
