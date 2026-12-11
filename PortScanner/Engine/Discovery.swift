@@ -99,7 +99,7 @@ struct Device: Identifiable, Hashable, Sendable {
         guard let best = rankedServices.first(where: { !$0.isGroup }) else {
             return hostName ?? services.first?.displayName
         }
-        if best.hasMachineName, let hostName = hostName {
+        if best.hasMachineName, let hostName = hostName, !BonjourCatalog.looksLikeMachineID(hostName) {
             return hostName
         }
         return best.displayName
@@ -147,6 +147,67 @@ struct Device: Identifiable, Hashable, Sendable {
     }
 }
 
+/// A rough category for a device, for choosing its icon.
+enum DeviceKind: String, Sendable {
+    case thisDevice
+    case appleTV
+    case homePod
+    case phone
+    case tablet
+    case laptop
+    case macMini
+    case desktop
+    case printer
+    case tv
+    case speaker
+    case smartHome
+    case appleDevice
+    case computer
+    case unknown
+}
+
+extension Device {
+    var kind: DeviceKind {
+        if isThisDevice {
+            return .thisDevice
+        }
+        switch modelDescription {
+        case "Apple TV": return .appleTV
+        case "HomePod", "HomePod mini": return .homePod
+        case "iPhone", "iPod touch": return .phone
+        case "iPad": return .tablet
+        case "MacBook", "MacBook Pro", "MacBook Air": return .laptop
+        case "Mac mini": return .macMini
+        case "iMac", "Mac Pro", "Mac": return .desktop
+        default: break
+        }
+
+        let model = (self.model ?? "").lowercased()
+        let types = Set(services.map { $0.type })
+        func has(_ candidates: [String]) -> Bool {
+            !types.isDisjoint(with: candidates)
+        }
+        if has(["_ipp._tcp", "_ipps._tcp", "_printer._tcp", "_pdl-datastream._tcp", "_uscan._tcp", "_scanner._tcp"]) {
+            return .printer
+        }
+        if has(["_googlecast._tcp"]) {
+            // Google Home and Nest speakers also announce Google Cast.
+            let speakerWords = ["home", "nest", "speaker", "audio"]
+            return speakerWords.contains { model.contains($0) } ? .speaker : .tv
+        }
+        if has(["_amzn-wplay._tcp", "_androidtvremote2._tcp"]) || (has(["_airplay._tcp"]) && model.contains("tv")) {
+            return .tv
+        }
+        if has(["_raop._tcp", "_sonos._tcp", "_spotify-connect._tcp"]) { return .speaker }
+        if has(["_hap._tcp", "_homekit._tcp", "_hue._tcp", "_esphomelib._tcp"]) { return .smartHome }
+        if has(["_companion-link._tcp"]) { return .appleDevice }
+        if has(["_smb._tcp", "_afpovertcp._tcp", "_nfs._tcp", "_adisk._tcp", "_workstation._tcp", "_device-info._tcp", "_ssh._tcp", "_rfb._tcp"]) {
+            return .computer
+        }
+        return .unknown
+    }
+}
+
 struct DiscoveryRequest: Sendable {
     /// Addresses to sweep, usually the phone's subnet.
     let addresses: [String]
@@ -156,6 +217,9 @@ struct DiscoveryRequest: Sendable {
     var tcpTimeout: TimeInterval = 1.0
     /// How long to listen for Bonjour announcements.
     var browseDuration: TimeInterval = 6
+    /// Bonjour hears the whole local network. When false, devices it finds
+    /// outside `addresses` are left out (for a search of an explicit range).
+    var includeBonjourOutsideRange = true
 }
 
 enum DiscoveryEvent: Sendable {
@@ -193,7 +257,11 @@ enum DiscoveryEngine {
         _ deps: ScanDependencies,
         _ out: AsyncStream<DiscoveryEvent>.Continuation
     ) async {
-        let table = DeviceTable(ownAddress: request.ownAddress, out: out)
+        let table = DeviceTable(
+            ownAddress: request.ownAddress,
+            allowed: request.includeBonjourOutsideRange ? nil : Set(request.addresses),
+            out: out
+        )
         out.yield(.progress(0))
 
         await withTaskGroup(of: Void.self) { group in
@@ -349,10 +417,13 @@ enum DiscoveryEngine {
 private actor DeviceTable {
     private var devices: [String: Device] = [:]
     private let ownAddress: String?
+    /// When set, Bonjour devices at other addresses are ignored.
+    private let allowed: Set<String>?
     private let out: AsyncStream<DiscoveryEvent>.Continuation
 
-    init(ownAddress: String?, out: AsyncStream<DiscoveryEvent>.Continuation) {
+    init(ownAddress: String?, allowed: Set<String>?, out: AsyncStream<DiscoveryEvent>.Continuation) {
         self.ownAddress = ownAddress
+        self.allowed = allowed
         self.out = out
     }
 
@@ -372,6 +443,9 @@ private actor DeviceTable {
         if service.address.hasPrefix("127.") {
             guard let ownAddress = ownAddress else { return }
             service = service.moved(to: ownAddress)
+        }
+        if let allowed = allowed, !allowed.contains(service.address) {
+            return
         }
         update(service.address) { device in
             device.methods.insert(.bonjour)

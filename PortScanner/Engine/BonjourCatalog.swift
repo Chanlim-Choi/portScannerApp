@@ -85,22 +85,28 @@ enum BonjourCatalog {
         return false
     }
 
-    /// Strips the hardware address some services put in their instance names.
+    /// Strips the hardware address some services put in their instance names,
+    /// and the number Bonjour adds to tell apart devices with the same name.
     static func displayName(instance: String, type: String) -> String {
-        switch type {
-        case "_raop._tcp":
-            // "A1B2C3D4E5F6@Living Room": hardware address, then the name.
-            if let at = instance.firstIndex(of: "@") {
-                return String(instance[instance.index(after: at)...])
-            }
-        case "_workstation._tcp":
-            // "nas [00:11:22:33:44:55]": the name, then the hardware address.
-            if let bracket = instance.range(of: " [", options: .backwards) {
-                return String(instance[..<bracket.lowerBound])
-            }
-        default:
-            break
+        var name = instance
+        // "A1B2C3D4E5F6@Living Room": hardware address, then the name.
+        if type == "_raop._tcp", let at = name.firstIndex(of: "@") {
+            name = String(name[name.index(after: at)...])
         }
-        return instance
+        // "Printer (2)": Bonjour's rename of a duplicate; the address already
+        // tells the two apart.
+        if let duplicate = name.range(of: #" \([0-9]+\)$"#, options: .regularExpression) {
+            name.removeSubrange(duplicate)
+        }
+        // "nas [00:11:22:33:44:55]", "Brother MFC-L5900DW series [3c2af495354f]":
+        // the name, then the hardware address in brackets.
+        if name.hasSuffix("]"), let open = name.range(of: " [", options: .backwards) {
+            let inside = name[open.upperBound..<name.index(before: name.endIndex)]
+            let hexDigits = inside.filter { $0.isHexDigit }.count
+            if hexDigits >= 6 && inside.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "-" }) {
+                name = String(name[..<open.lowerBound])
+            }
+        }
+        return name
     }
 }

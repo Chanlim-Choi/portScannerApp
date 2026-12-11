@@ -70,3 +70,25 @@ jobs:
             echo "Bonjour service types in the built app: $built (listed: $listed)"
             test "$built" -eq "$listed"
           done
+
+      # The web app: build its scanner, start the server on loopback, sign in
+      # and scan the runner itself (the server's own port must show as open).
+      - name: Build and smoke-test the web app
+        run: |
+          set -euo pipefail
+          Web/build.sh
+          python3 -m py_compile Web/server.py
+          data="$RUNNER_TEMP/psweb"
+          python3 Web/server.py --bind 127.0.0.1 --port 8799 --data "$data" > "$RUNNER_TEMP/psweb.log" 2>&1 &
+          server=$!
+          for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8799/api/session && break; sleep 0.5; done
+          password="$(python3 Web/server.py --data "$data" --show-password)"
+          curl -s -c "$RUNNER_TEMP/jar" -H 'Content-Type: application/json' \
+            -d "{\"password\":\"$password\"}" http://127.0.0.1:8799/api/login | grep -q '"loggedIn": true'
+          events="$(curl -s -N -b "$RUNNER_TEMP/jar" "http://127.0.0.1:8799/api/scan?targets=127.0.0.1&ports=1,8799&timing=insane&skip=1")"
+          echo "$events"
+          echo "$events" | grep -q '"port":8799,"service":"","state":"open"'
+          echo "$events" | grep -q '"event":"end"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8799/api/session)" = 403
+          kill "$server"
+          cat "$RUNNER_TEMP/psweb.log"

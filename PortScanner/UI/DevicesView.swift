@@ -174,36 +174,21 @@ extension Device {
     /// An SF Symbol that suggests what kind of device this is.
     /// `thisDevice` is the symbol for the iPhone or iPad running the app.
     func symbolName(thisDevice: String) -> String {
-        if isThisDevice {
-            return thisDevice
+        switch kind {
+        case .thisDevice: return thisDevice
+        case .appleTV: return "appletv"
+        case .homePod: return "homepod"
+        case .phone: return "iphone"
+        case .tablet: return "ipad"
+        case .laptop: return "laptopcomputer"
+        case .macMini: return "macmini"
+        case .desktop, .computer: return "desktopcomputer"
+        case .printer: return "printer"
+        case .tv: return "tv"
+        case .speaker: return "hifispeaker"
+        case .smartHome: return "homekit"
+        case .appleDevice: return "laptopcomputer.and.iphone"
+        case .unknown: return "network"
         }
-        switch modelDescription {
-        case "Apple TV": return "appletv"
-        case "HomePod", "HomePod mini": return "homepod"
-        case "iPhone", "iPod touch": return "iphone"
-        case "iPad": return "ipad"
-        case "MacBook", "MacBook Pro", "MacBook Air": return "laptopcomputer"
-        case "Mac mini": return "macmini"
-        case "iMac", "Mac Pro", "Mac": return "desktopcomputer"
-        default: break
-        }
-
-        let model = (self.model ?? "").lowercased()
-        let types = Set(services.map { $0.type })
-        func has(_ candidates: [String]) -> Bool {
-            !types.isDisjoint(with: candidates)
-        }
-        if has(["_ipp._tcp", "_ipps._tcp", "_printer._tcp", "_pdl-datastream._tcp", "_uscan._tcp", "_scanner._tcp"]) { return "printer" }
-        if has(["_googlecast._tcp"]) {
-            // Google Home and Nest speakers also announce Google Cast.
-            let speakerWords = ["home", "nest", "speaker", "audio"]
-            return speakerWords.contains { model.contains($0) } ? "hifispeaker" : "tv"
-        }
-        if has(["_amzn-wplay._tcp", "_androidtvremote2._tcp"]) || (has(["_airplay._tcp"]) && model.contains("tv")) { return "tv" }
-        if has(["_raop._tcp", "_sonos._tcp", "_spotify-connect._tcp"]) { return "hifispeaker" }
-        if has(["_hap._tcp", "_homekit._tcp", "_hue._tcp", "_esphomelib._tcp"]) { return "homekit" }
-        if has(["_companion-link._tcp"]) { return "laptopcomputer.and.iphone" }
-        if has(["_smb._tcp", "_afpovertcp._tcp", "_nfs._tcp", "_adisk._tcp", "_workstation._tcp", "_device-info._tcp", "_ssh._tcp", "_rfb._tcp"]) { return "desktopcomputer" }
-        return "network"
     }
 }

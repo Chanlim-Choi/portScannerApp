@@ -99,7 +99,9 @@ enum ScanEngine {
         let ports = request.ports
         let timing = request.timing
         // With a short port list, show every port; otherwise only the open ones.
-        let reportEveryPort = ports.count <= 64
+        // (Only when that stays a readable list: a short port list over many
+        // hosts would otherwise send a row for every closed port.)
+        let reportEveryPort = ports.count <= 64 && hosts.count * ports.count <= 1024
         let total = hosts.count * ports.count
         let step = max(1, total / 200)
         var done = 0

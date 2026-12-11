@@ -1,0 +1,4 @@
+# Keep Unix line endings everywhere, so scripts and Swift sources still work
+# after a checkout or copy on Windows.
+* text=auto eol=lf
+*.png binary

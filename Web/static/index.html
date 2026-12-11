@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Port Scanner">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="format-detection" content="telephone=no">
+<title>Port Scanner</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<section id="login" class="screen" hidden>
+  <form id="login-form" class="login-card">
+    <img src="/icon.svg" alt="" class="login-icon" width="76" height="76">
+    <h1>Port Scanner</h1>
+    <p class="muted">This app runs on your Mac. Enter the Mac's Port Scanner password.</p>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+    <button type="submit" id="login-button" class="primary">Sign in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<section id="app" class="screen" hidden>
+  <main>
+    <div id="devices-view" class="view">
+      <header class="title-bar">
+        <h1>Devices</h1>
+        <button type="button" id="logout" class="link">Sign out</button>
+      </header>
+
+      <div class="group">
+        <div class="row">
+          <span>Network</span>
+          <span id="network-label" class="value">…</span>
+        </div>
+        <div id="discover-progress" class="row stack" hidden>
+          <progress id="discover-bar" max="1" value="0"></progress>
+          <span id="discover-status" class="footnote muted"></span>
+        </div>
+        <button type="button" id="discover-button" class="row action">Find devices</button>
+      </div>
+      <div id="discover-notes" class="notes"></div>
+
+      <h2 id="device-count" class="group-title" hidden></h2>
+      <ul id="device-list" class="group list" hidden></ul>
+      <p class="group-footer">Searches the Mac's network from the Mac with ping, TCP and Bonjour. Hardware (MAC) addresses and manufacturers are not shown.</p>
+    </div>
+
+    <div id="scan-view" class="view" hidden>
+      <header class="title-bar">
+        <h1>Port scan</h1>
+      </header>
+
+      <form id="scan-form" autocomplete="off">
+        <h2 class="group-title">Target</h2>
+        <div class="group">
+          <input id="targets" class="row field mono" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="192.168.1.0/24" aria-label="Target">
+          <button type="button" id="use-network" class="row action">Use the Mac's network</button>
+        </div>
+        <p class="group-footer">An IP address, host name, network block (10.0.0.0/24) or range (10.0.0.1-50). Separate several with spaces.</p>
+
+        <h2 class="group-title">Options</h2>
+        <div class="group">
+          <label class="row">
+            <span>Ports</span>
+            <select id="preset">
+              <option value="quick">Quick (top 100)</option>
+              <option value="standard" selected>Standard (top 1000)</option>
+              <option value="all">All (1-65535)</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label class="row" id="custom-row" hidden>
+            <span>Port list</span>
+            <input id="custom-ports" class="field mono" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" value="22,80,443" aria-label="Port list">
+          </label>
+          <label class="row">
+            <span>Speed</span>
+            <select id="timing">
+              <option value="polite">Polite (T2)</option>
+              <option value="normal" selected>Normal (T3)</option>
+              <option value="aggressive">Aggressive (T4)</option>
+              <option value="insane">Insane (T5)</option>
+            </select>
+          </label>
+          <label class="row">
+            <span>Skip host discovery (-Pn)</span>
+            <input id="skip" type="checkbox" class="switch">
+          </label>
+        </div>
+
+        <div class="group">
+          <button type="button" id="scan-button" class="row action">Start scan</button>
+          <div id="scan-progress" class="row stack" hidden>
+            <progress id="scan-bar" max="1" value="0"></progress>
+            <span id="scan-status" class="footnote muted"></span>
+          </div>
+        </div>
+      </form>
+      <div id="scan-notes" class="notes"></div>
+      <div id="scan-results"></div>
+    </div>
+  </main>
+
+  <nav class="tab-bar" aria-label="Sections">
+    <button type="button" class="tab" data-tab="devices" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>
+      <span>Devices</span>
+    </button>
+    <button type="button" class="tab" data-tab="scan">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7 9.5h4M7 13h7M7 16.5h3"/></svg>
+      <span>Port scan</span>
+    </button>
+  </nav>
+</section>
+
+<dialog id="detail">
+  <header class="sheet-bar">
+    <h2 id="detail-title"></h2>
+    <button type="button" id="detail-close" class="link">Done</button>
+  </header>
+  <div id="detail-body"></div>
+</dialog>
+
+</body>
+</html>

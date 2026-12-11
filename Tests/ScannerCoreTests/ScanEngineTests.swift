@@ -352,6 +352,19 @@ final class ScanEngineTests: XCTestCase {
         XCTAssertEqual(insane.portEvents.first?.state, .filtered, "insane timing does not retry")
     }
 
+    func testManyHostsWithFewPortsReportOnlyOpenPorts() async {
+        let deps = fakeDependencies(log: ProbeLog()) { _, port, _ in port == 22 ? .open : .closed }
+        let targets = (1...40).map { ScanTarget.address("10.2.0.\($0)") }
+        let request = ScanRequest(targets: targets, ports: Array(20...49), timing: .insane, skipDiscovery: true)
+
+        let events = await collect(request, deps)
+
+        // 40 hosts x 30 ports = 1,200 results: only the 40 open ones are sent.
+        XCTAssertEqual(events.portEvents.count, 40)
+        XCTAssertTrue(events.portEvents.allSatisfy { $0.state == .open })
+        XCTAssertEqual(events.finishedHosts.count, 40)
+    }
+
     func testPermissionDeniedIsReportedOnce() async {
         let deps = fakeDependencies(log: ProbeLog()) { _, _, _ in .denied }
         let request = ScanRequest(targets: [.address("10.0.0.4")], ports: Array(1...50), timing: .insane, skipDiscovery: false)

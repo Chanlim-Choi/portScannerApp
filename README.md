@@ -1,9 +1,81 @@
 # Port Scanner (personal iOS build)
 
-A small nmap-inspired port scanner for your own iPhone. Built in Xcode and signed
-with a free Apple ID, so there is nothing to pay for and no ads.
+A small nmap-inspired port scanner for your own iPhone, with no ads and nothing
+to pay for. It comes in two forms:
 
-## Build and install (Mac + Xcode)
+- **Web app** (below): your Mac runs the scanner and serves a page you open in
+  Safari. Nothing to install on the phone and no 7-day re-signing, but scans
+  run from the Mac, so they cover the Mac's network.
+- **iPhone app**: built in Xcode and signed with a free Apple ID. It scans
+  whatever network the phone is on, but must be re-installed every 7 days.
+
+## Web app (Mac + any phone browser)
+
+A web page cannot scan by itself (browsers block raw connections, ping and
+Bonjour), so the Mac does the scanning with the same engine as the iPhone app
+and the page shows the results live.
+
+### Start it on the Mac
+
+Once, in Terminal on the Mac (Xcode must be installed):
+
+```
+git clone https://github.com/Chanlim-Choi/portScannerApp.git ~/portScannerApp
+cd ~/portScannerApp
+Web/start.sh
+python3 Web/server.py --show-password
+```
+
+`Web/start.sh` builds the scanner, starts the server in the background on
+port 8770 and prints the address to open. The password is made up on first
+start; to choose your own, run `python3 Web/server.py --set-password`.
+
+If git, swiftc or python3 say the Xcode license has not been accepted, run
+`sudo xcodebuild -license accept` once.
+
+### Running it day to day
+
+- Is it running? `curl -s http://localhost:8770/api/session` answers
+  `{"loggedIn": false}` when it is.
+- Stop it with `Web/stop.sh`; scans that were running stop too.
+- It does not start by itself after the Mac restarts (for example after an
+  automatic macOS update): run `Web/start.sh` again.
+- Update: `git pull`, then `Web/stop.sh` and `Web/start.sh` (it rebuilds the
+  scanner when the code changed).
+- Changing the password with `--set-password` works while the server runs and
+  signs everyone out.
+- Keep the page open while a scan runs: if the phone locks or you switch apps,
+  Safari drops the connection and the Mac stops the scan.
+- To listen on one network only, start the server with
+  `python3 Web/server.py --bind <the Mac's address>`.
+
+### Use it on the iPhone
+
+1. Connect the iPhone to the same network as the Mac.
+2. In Safari open the address `Web/start.sh` printed, such as
+   `http://192.168.2.152:8770` (or `http://<Mac name>.local:8770`).
+3. Sign in with the password.
+4. Tap Share, then Add to Home Screen, to get an app icon that opens it
+   full screen.
+
+The Devices tab searches the Mac's network; tap a device to scan it. The Port
+scan tab scans any address the Mac can reach.
+
+### Good to know
+
+- Scans come from the Mac, not the phone. Away from that network, the page
+  is only reachable over a VPN into it.
+- The page uses plain HTTP on your local network. The password keeps others
+  on the network from using the Mac to scan, but someone able to watch the
+  network traffic could read it. Do not open the port to the internet.
+- The Mac's firewall lets the server in because it runs on Apple's own
+  `python3`; the scanner itself only makes outgoing connections.
+- Five sign-in tries from one address lock that address out for 10 minutes.
+- The page only opens by the Mac's IP address or its own `NAME.local` name;
+  other names are refused, which blocks tricks from other websites.
+- Log: `~/Library/Logs/PortScannerWeb.log` (scan targets are not logged).
+
+## iPhone app: build and install (Mac + Xcode)
 
 You need Xcode 16 or newer, and an Xcode that supports your iPhone's iOS
 version (for example Xcode 26 for an iPhone on iOS 26). If Xcode later says the

@@ -173,6 +173,22 @@ final class DiscoveryEngineTests: XCTestCase {
         XCTAssertTrue(result.devices.isEmpty)
     }
 
+    func testExplicitRangeLeavesOutBonjourDevicesElsewhere() async {
+        let services = [
+            BonjourService(name: "Inside", type: "_ssh._tcp", address: "10.0.0.2", port: 22),
+            BonjourService(name: "Outside", type: "_ssh._tcp", address: "10.9.9.9", port: 22),
+        ]
+        let deps = discoveryDependencies(log: ProbeLog(), pingReplies: [:], tcp: { _, _ in .filtered }, services: services)
+
+        var request = DiscoveryRequest(addresses: subnet, ownAddress: nil)
+        request.includeBonjourOutsideRange = false
+        let limited = await discover(request, deps)
+        XCTAssertEqual(Set(limited.devices.keys), ["10.0.0.2"])
+
+        let everything = await discover(DiscoveryRequest(addresses: subnet, ownAddress: nil), deps)
+        XCTAssertEqual(Set(everything.devices.keys), ["10.0.0.2", "10.9.9.9"])
+    }
+
     func testStoppingEndsTheSearch() async throws {
         let deps = ScanDependencies(
             probe: { _, _, _ in
@@ -207,6 +223,24 @@ final class DeviceNamingTests: XCTestCase {
         XCTAssertEqual(BonjourCatalog.displayName(instance: "AABBCCDDEEFF@Living Room", type: "_raop._tcp"), "Living Room")
         XCTAssertEqual(BonjourCatalog.displayName(instance: "nas [00:11:22:33:44:55]", type: "_workstation._tcp"), "nas")
         XCTAssertEqual(BonjourCatalog.displayName(instance: "Office Printer", type: "_ipp._tcp"), "Office Printer")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "Brother MFC-L5900DW series [3c2af495354f]", type: "_ipp._tcp"), "Brother MFC-L5900DW series")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "HP LaserJet M402n (3D7926)", type: "_ipp._tcp"), "HP LaserJet M402n (3D7926)")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "Room [B]", type: "_http._tcp"), "Room [B]", "not a hardware address")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "Brother MFC-L5900DW series [3c2af495efc6] (2)", type: "_uscan._tcp"), "Brother MFC-L5900DW series")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "Office Printer (3)", type: "_ipp._tcp"), "Office Printer")
+        XCTAssertEqual(BonjourCatalog.displayName(instance: "AABBCCDDEEFF@Kitchen (2)", type: "_raop._tcp"), "Kitchen")
+    }
+
+    func testMachineHostNameDoesNotBeatABonjourName() {
+        var device = Device(address: "10.0.0.20", hostName: "BRN3C2AF495354F.local")
+        device.services = [
+            BonjourService(name: "Brother MFC-L5900DW series [3c2af495354f]", type: "_ipp._tcp", address: "10.0.0.20", port: 631),
+        ]
+        XCTAssertEqual(device.title, "Brother MFC-L5900DW series")
+
+        // Both machine IDs: the Bonjour one is kept.
+        device.services = [BonjourService(name: "a4c1b2d3e5f60718", type: "_spotify-connect._tcp", address: "10.0.0.20", port: 4070)]
+        XCTAssertEqual(device.title, "a4c1b2d3e5f60718")
     }
 
     func testFriendlyNameWins() {
@@ -268,6 +302,30 @@ final class DeviceNamingTests: XCTestCase {
 
         device.latency = 0.0123
         XCTAssertEqual(device.subtitle, "192.168.1.20 · 12 ms")
+    }
+
+    func testDeviceKinds() {
+        func device(model: String? = nil, types: [String] = [], thisDevice: Bool = false) -> Device {
+            var device = Device(address: "10.0.0.2", isThisDevice: thisDevice)
+            device.services = types.map { BonjourService(name: "x", type: $0, address: "10.0.0.2", port: 1, model: model) }
+            if types.isEmpty, let model = model {
+                device.services = [BonjourService(name: "x", type: "_device-info._tcp", address: "10.0.0.2", port: nil, model: model)]
+            }
+            return device
+        }
+        XCTAssertEqual(device(thisDevice: true).kind, .thisDevice)
+        XCTAssertEqual(device(model: "Macmini9,1").kind, .macMini)
+        XCTAssertEqual(device(model: "MacBookPro18,3").kind, .laptop)
+        XCTAssertEqual(device(model: "AudioAccessory5,1").kind, .homePod)
+        XCTAssertEqual(device(model: "AppleTV11,1").kind, .appleTV)
+        XCTAssertEqual(device(types: ["_ipp._tcp", "_http._tcp"]).kind, .printer)
+        XCTAssertEqual(device(model: "Google Nest Mini", types: ["_googlecast._tcp"]).kind, .speaker)
+        XCTAssertEqual(device(model: "Chromecast", types: ["_googlecast._tcp"]).kind, .tv)
+        XCTAssertEqual(device(types: ["_sonos._tcp"]).kind, .speaker)
+        XCTAssertEqual(device(types: ["_hap._tcp"]).kind, .smartHome)
+        XCTAssertEqual(device(types: ["_companion-link._tcp"]).kind, .appleDevice)
+        XCTAssertEqual(device(types: ["_smb._tcp"]).kind, .computer)
+        XCTAssertEqual(device().kind, .unknown)
     }
 
     func testDevicesSortNumerically() {
