@@ -154,6 +154,13 @@ expect "$OUT/full" "4 open ports"
 expect "$OUT/full" "65531 closed, 0 filtered."
 timing "$OUT/full" "open ports in"
 
+echo "== All 65535 ports of a device that hides them"
+# This took 17 minutes when every port was given a second, twice.
+printf '%s\n' 4 "$NET.12" '' q | portscan 100 > "$OUT/hidden" 2>&1
+finished "$OUT/hidden" $?
+expect "$OUT/hidden" "0 closed, 65535 filtered."
+timing "$OUT/hidden" "No open ports found"
+
 echo "== All ports of this device itself: none is open"
 # A connection can be given the very port it is trying, and so reach itself.
 printf '%s\n' 4 "$NET.5" '' q | portscan 300 > "$OUT/itself" 2>&1
@@ -174,11 +181,11 @@ wait
 echo "== Return stops a scan"
 rm -f /tmp/typing
 mkfifo /tmp/typing
-( printf '%s\n' 3 "$NET.12"; sleep 4; printf '\n'; sleep 1; printf '%s\n' '' q ) > /tmp/typing &
+( printf '%s\n' 4 "$NET.12"; sleep 4; printf '\n'; sleep 1; printf '%s\n' '' q ) > /tmp/typing &
 PORTSCAN_RETURN_STOPS=1 portscan 120 < /tmp/typing > "$OUT/return" 2>&1
 finished "$OUT/return" $?
 expect "$OUT/return" "Press Return to stop."
-expect "$OUT/return" "Standard scan: $NET.12"
+expect "$OUT/return" "Full scan: $NET.12"
 expect "$OUT/return" "Stopped."
 expect_count "$OUT/return" "Choose:" 2
 wait
@@ -186,34 +193,34 @@ wait
 echo "== A double tap on Return does not stop the scan it starts"
 rm -f /tmp/typing
 mkfifo /tmp/typing
-( printf '%s\n' 2 "$NET.10"; sleep 0.3; printf '\n'; sleep 8; printf '%s\n' '' q ) > /tmp/typing &
+( printf '%s\n' 3 "$NET.12"; sleep 0.3; printf '\n'; sleep 8; printf '%s\n' '' q ) > /tmp/typing &
 PORTSCAN_RETURN_STOPS=1 portscan 120 < /tmp/typing > "$OUT/double" 2>&1
 finished "$OUT/double" $?
-expect "$OUT/double" "Quick scan: $NET.10"
+expect "$OUT/double" "Standard scan: $NET.12"
 expect_not "$OUT/double" "Stopped."
-expect "$OUT/double" "open ports in"
+expect "$OUT/double" "0 closed, 1000 filtered."
 wait
 
 echo "== The network goes away during a scan, and comes back"
 CARD=$(ip -4 addr | sed -n "s/.*inet $NET\.5\/.* //p")
 ( sleep 5; ip addr del "$NET.5/24" dev "$CARD"; sleep 4; ip addr add "$NET.5/24" dev "$CARD" ) &
-printf '%s\n' 3 "$NET.12" '' q | portscan 120 > "$OUT/gap" 2>&1
+printf '%s\n' 4 "$NET.12" '' q | portscan 120 > "$OUT/gap" 2>&1
 finished "$OUT/gap" $?
 wait
-expect "$OUT/gap" "0 closed, 1000 filtered."
+expect "$OUT/gap" "0 closed, 65535 filtered."
 expect_not "$OUT/gap" "No connection"
 timing "$OUT/gap" "No open ports found"
 
 echo "== The network goes away for good"
 ( sleep 5; ip addr del "$NET.5/24" dev "$CARD" ) &
-printf '%s\n' 5 1-100,445,1000-3000 "$NET.11" '' 5 1-100,445,1000-3000 "$NET.12" '' q | portscan 120 > "$OUT/lost" 2>&1
+printf '%s\n' 5 1-100,445,1000-3000 "$NET.11" '' 4 "$NET.12" '' q | portscan 120 > "$OUT/lost" 2>&1
 finished "$OUT/lost" $?
 wait
 ip addr add "$NET.5/24" dev "$CARD"
 expect "$OUT/lost" "2101 closed, 0 filtered."
 expect "$OUT/lost" "No connection to that network."
 expect_not "$OUT/lost" "did not answer"
-expect_not "$OUT/lost" "2102 filtered"
+expect_not "$OUT/lost" "65535 filtered"
 
 echo "== A device that is not there"
 printf '%s\n' 5 1-300 "$NET.99" '' q | portscan 120 > "$OUT/absent" 2>&1

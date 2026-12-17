@@ -73,6 +73,32 @@ too.
 - Keep a-Shell on screen while it scans: iOS pauses apps in the background.
   The screen does not lock by itself until you quit the menu with **q**.
 
+### Speed
+
+- On your own Wi-Fi it sends up to 15,000 connections a second. All 65,535
+  ports of a device whose firewall hides them took about 10 seconds in tests
+  (17 minutes before version 1.1), and about a minute when it ignores pings as
+  well. These were test networks: real Wi-Fi is slower, and so may an iPhone
+  be.
+- It watches for lost packets, slows down when the Wi-Fi or the device cannot
+  keep up, and repeats the tries made meanwhile. On Wi-Fi that carries only
+  2,000 to 5,000 packets a second, a full scan takes 15 seconds to two minutes.
+- For that it pings the device and connects again and again to a port that
+  answered, up to 20 times a second. Only to ports that expect it, such as a web
+  server's: a login such as SSH gets a few connections a scan, as more could
+  lock the phone out.
+- Some devices give only so many answers a second. The scan then slows down, or
+  reports many ports as "no answer" rather than closed. On routers that take
+  only a few dozen connections a second, an open port can be among those. To be
+  sure about a few ports, scan just them with **5**.
+- A sleeping device may answer pings at once but connections only after some
+  seconds. If everything seems hidden, scan it once more.
+- Addresses outside your Wi-Fi are scanned much more slowly on purpose: about
+  20 minutes for all ports, or more when packets get lost. Home routers
+  remember every unanswered connection for minutes, and a faster scan could
+  fill their memory and cut off everyone's internet. The same goes for devices
+  at home that you reach over a VPN.
+
 ### Limits
 
 - It makes ordinary TCP connections (nmap's `-sT`), because iOS allows nothing

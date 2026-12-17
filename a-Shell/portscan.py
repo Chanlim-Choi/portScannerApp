@@ -32,7 +32,7 @@ import sys
 import time
 import unicodedata
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 # --- where things are kept ---------------------------------------------------
 
@@ -84,20 +84,120 @@ DISCOVERY_PORTS = [80, 443, 22, 445, 62078, 7000, 8080, 3389]
 PING_TIMEOUT = 1.0
 PING_ROUNDS = 2
 DISCOVERY_TIMEOUT = 0.75
-# Connections in flight at once while looking for devices. Most go to
-# addresses where nobody is, so they cost nothing but a file descriptor.
-DISCOVERY_CONNECTIONS = 256
-SCAN_TIMEOUT = 1.0
-# A port that did not answer is tried once more before it counts as filtered.
-SCAN_RETRIES = 1
-# Connections opened at once when a scan starts; one more is allowed for every
-# answer. Until the phone knows a device's hardware address (ARP), iOS holds
-# only 16 packets for it and drops the rest, which would make open ports look
-# filtered.
+# Connections in flight at once while looking for devices. Apple systems hold
+# at most 1024 packets for addresses where nobody has answered yet, and some
+# of those are pings.
+DISCOVERY_CONNECTIONS = 500
+
+# How long to wait for an answer from a port: worked out from how fast the
+# device answers, within these limits. The second try waits twice as long.
+LEAST_WAIT = 0.15
+LEAST_WAIT_FAR = 0.3
+MOST_WAIT = 1.0
+# The same before anything has answered.
+FIRST_WAIT = 0.5
+# A port is tried this often before it counts as filtered, and more often
+# (up to MOST_TRIES) when packets got lost: until the chance that all its
+# tries were lost is below MOST_DOUBT.
+TRIES = 2
+MOST_TRIES = 5
+MOST_DOUBT = 0.001
+# In a scan of this few ports it is tried once more: that takes little time,
+# and such a scan is too short to notice losses.
+FEW_PORTS = 1000
+FEW_PORTS_FAR = 100
+# One of this few even when the device has not answered at all: it is the scan
+# to be sure about a port, and the first tries may have been too short.
+VERY_FEW_PORTS = 10
+# Until the phone knows a device's hardware address (ARP), iOS holds only 16
+# packets for it and drops the rest, which would make open ports look
+# filtered. So a scan starts with this many connections, until the device
+# answers or WARM_UP has passed.
 INITIAL_WINDOW = 8
-# Most connections in flight at once. Each one holds a file descriptor and
-# iOS gives apps few, so this is also capped by the limit (connection_limit).
-MAX_CONNECTIONS = 128
+WARM_UP = 0.5
+# Most connections in flight at once. Each one holds a file descriptor, so
+# this is also capped by the limit on those (connection_limit).
+MAX_CONNECTIONS = 4500
+# Connections a second to a device on this network: from START_RATE up to
+# TOP_RATE while its heartbeats come back (see Heartbeat). Losses would go
+# unnoticed with a device that answers nothing, so then up to BLIND_RATE, and
+# when its ports are tried again BLIND_AGAIN, which even poor Wi-Fi carries.
+START_RATE = 1000.0
+TOP_RATE = 15000.0
+BLIND_RATE = 5000.0
+BLIND_AGAIN = 1600.0
+LEAST_RATE = 500.0
+# When this share of the heartbeats still gets lost at the slowest speed after
+# so many seconds, they are no use. (Not sooner: the Wi-Fi may be away for a
+# moment.)
+HOPELESS = 0.3
+HOPELESS_AFTER = 2.0
+# A round of tries takes at least this long (but for START_RATE): losses take
+# a moment to notice, and a short scan is quick anyway.
+LEAST_ROUND = 0.5
+# How often the speed is looked at, and the most connections opened in one go:
+# sending hundreds at once overflows queues on the way.
+PACE_STEP = 0.1
+BURST = 64
+# Beyond this network, every connection that gets no answer fills a place in
+# the router's table for about two minutes. Many home routers have 16,384, for
+# everyone at home together. So the first FAR_UNANSWERED may go quickly, and
+# then FAR_RATE a second: at most 14,200 in two minutes. The device at the
+# other end may also take a faster scan for an attack.
+FAR_CONNECTIONS = 128
+FAR_BURST = 8
+FAR_UNANSWERED = 1000
+FAR_RATE = 110.0
+# So trying more ports than this once more takes too long there.
+FAR_AGAIN = 5000
+# Seconds between heartbeats: by ping, or by connecting to a port.
+PING_EVERY = 0.02
+KNOCK_EVERY = 0.05
+KNOCK_EVERY_FAR = 1.0
+# Every so many pings, one is replaced by a knock on an open port: some
+# devices answer all pings, but take only so many connections a second.
+PINGS_A_KNOCK = 10
+# The same is tested once by trying known ports again among the silent ones:
+# open ones so many times in all, but each that is not good to knock on only so
+# often, or else so many that refused.
+CONTROLS = 8
+CAREFUL_CONTROLS = 3
+REFUSING_CONTROLS = 4
+# When a device answers pings but not one connection, this many ports are
+# tried once more with the longest wait.
+PATIENT_PORTS = 100
+# The open ports to knock on: web servers, DNS, Windows, file sharing,
+# printing, AirPlay, Chromecast, Plex, iPhones. Not others: behind those may
+# be a login, a database or remote control, which take many connections
+# without a login for an attack and lock the phone out. Ports that refuse
+# connections are fine too.
+GOOD_TO_KNOCK = frozenset((53, 80, 81, 135, 139, 443, 445, 631, 5000, 5001, 5357, 7000, 8000, 8008, 8009, 8080, 8081,
+                           8123, 8443, 8888, 9000, 9443, 32400, 62078))
+# Some printers print a page for every connection.
+PRINTER_PORTS = frozenset((515,) + tuple(range(9100, 9108)))
+# When only pings or only one port are known to be answered, and are no more,
+# the device may just have had enough of those. After this long the scan goes
+# on without.
+KNOCK_PATIENCE = 10.0
+KNOCK_PATIENCE_FAR = 25.0
+# A heartbeat is lost after this many seconds, or sooner when answers are
+# quick or later ones have been answered.
+HEARTBEAT_WAIT = 1.0
+HEARTBEAT_WAIT_FAR = 1.2
+# A device whose heartbeats have all been lost for this long has gone quiet:
+# asleep, or out of reach. After a shorter silence (GAP_TIME) the tries made
+# meanwhile are made again.
+QUIET_TIME = 1.5
+QUIET_TIME_FAR = 4.5
+GAP_TIME = 0.5
+GAP_TIME_FAR = 1.8
+# When it comes back after more than this, the scan goes on at half the speed.
+SHORT_SILENCE = 3.0
+# A device that limits how many answers it gives a second is asked again at the
+# speed it answers, for this many seconds, the common ports first. (Some
+# routers take only 25 new connections a second, others give 100 refusals.)
+GENTLE_TIME = 5.0
+GENTLE_RATE = 20.0
 # A device that gives "host unreachable" this many times, with no port
 # answering, is taken to be off or gone.
 UNREACHABLE_LIMIT = 24
@@ -110,10 +210,10 @@ GONE_TIME = 30.0
 # Refusals this far apart are separate times away, not one long one. (While a
 # device stays away, Apple systems try again for 5 seconds in between.)
 GONE_GAP = 10.0
-# How often a scan checks that the Wi-Fi is still there. Well within
-# SCAN_TIMEOUT, so that whatever was sent without it is still waiting for an
-# answer, and can be cancelled, when that is noticed.
-WIFI_CHECK = 0.5
+# How often a scan checks that the Wi-Fi is still there. Shorter than any wait
+# for an answer, so that whatever was sent without it is still in flight, and
+# can be cancelled, when that is noticed.
+WIFI_CHECK = 0.1
 # Wi-Fi that stays away this long ends a scan. Joining again after unlocking
 # the phone, or on the next access point, takes a few seconds.
 LOST_TIME = 10.0
@@ -491,12 +591,13 @@ def is_private(address):
     return any(address in block for block in PRIVATE_NETWORKS)
 
 
-def own_address():
-    """The address this device uses for its main route, found without
-    sending anything (a UDP socket only picks a route when connected)."""
+def own_address(target="192.0.2.1"):
+    """The address this device uses for its main route, or on the way to
+    `target`, found without sending anything (a UDP socket only picks a route
+    when connected)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("192.0.2.1", 9))
+            probe.connect((target, 9))
             return probe.getsockname()[0]
     except OSError:
         return None
@@ -525,11 +626,15 @@ def _sockaddr_ipv4(pointer, check_family):
     return ipaddress.IPv4Address(bytes(octets))
 
 
-def interface_addresses():
-    """[(interface, address, prefix)] for this device's IPv4 addresses, from
-    getifaddrs(), or None when they cannot be read."""
-    if os.environ.get("PORTSCAN_NO_INTERFACES") == "1":  # for tests
-        return None
+_interface_functions = None  # getifaddrs and freeifaddrs, once loaded
+
+
+def interface_functions():
+    """getifaddrs, freeifaddrs and the type of the list they work with.
+    Loaded once: a scan looks for its Wi-Fi many times a second."""
+    global _interface_functions
+    if _interface_functions:
+        return _interface_functions
     try:
         import ctypes
     except ImportError:
@@ -557,7 +662,20 @@ def interface_addresses():
     getifaddrs.restype = ctypes.c_int
     freeifaddrs.argtypes = [ctypes.POINTER(IfAddrs)]
     freeifaddrs.restype = None
+    _interface_functions = getifaddrs, freeifaddrs, IfAddrs
+    return _interface_functions
 
+
+def interface_addresses():
+    """[(interface, address, prefix)] for this device's IPv4 addresses, from
+    getifaddrs(), or None when they cannot be read."""
+    if os.environ.get("PORTSCAN_NO_INTERFACES") == "1":  # for tests
+        return None
+    functions = interface_functions()
+    if functions is None:
+        return None
+    import ctypes
+    getifaddrs, freeifaddrs, IfAddrs = functions
     head = ctypes.POINTER(IfAddrs)()
     if getifaddrs(ctypes.byref(head)) != 0:
         return None
@@ -620,6 +738,17 @@ def detect_network():
     if candidates:
         return Detected(candidates[0][1], candidates[0][2], False)
     return None
+
+
+def on_this_wifi(detected, network):
+    """Whether an address or a network is reached over the Wi-Fi alone, so
+    that only this device and that one are in the way of a fast scan. Not when
+    in doubt: over a VPN or mobile data it would be the router's table that
+    fills up (see FAR_UNANSWERED)."""
+    network = ipaddress.ip_network(network)
+    return (detected is not None and detected.sure and network.prefixlen >= detected.whole.prefixlen
+            and network.network_address in detected.whole
+            and own_address(str(network.network_address)) == detected.address)
 
 
 def no_network():
@@ -839,6 +968,7 @@ def ping_sweep(addresses, replies, timeout=PING_TIMEOUT, rounds=PING_ROUNDS, pro
         sock.setblocking(False)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
         except OSError:
             pass
         selector.register(sock, selectors.EVENT_READ)
@@ -927,7 +1057,7 @@ for _state, _errors in (
         (DENIED, "EPERM EACCES"),
         (NO_NETWORK, "ENETUNREACH ENETDOWN"),
         # Out of file descriptors, buffers or local ports: wait and try again.
-        (BUSY, "EMFILE ENFILE ENOBUFS EADDRNOTAVAIL EAGAIN"),
+        (BUSY, "EMFILE ENFILE ENOBUFS ENOSPC ENOMEM EADDRNOTAVAIL EAGAIN"),
         # What sockets say after iOS paused the app and closed them.
         (INTERRUPTED, "EBADF ENOTCONN EPIPE EOPNOTSUPP ECONNABORTED")):
     for _error in _errors.split():
@@ -946,7 +1076,7 @@ def connection_limit(wanted):
     try:
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        for target in (4096, 2048, 1024):
+        for target in (5120, 4096, 2048, 1024):
             if soft == resource.RLIM_INFINITY or soft >= target:
                 break
             if hard != resource.RLIM_INFINITY and hard < target:
@@ -958,22 +1088,34 @@ def connection_limit(wanted):
             except (ValueError, OSError):
                 continue
         if soft == resource.RLIM_INFINITY:
-            soft = 4096
+            soft = 5120
         # New files get the lowest free number, which tells how many are open.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as lowest:
             used = lowest.fileno()
     except (ImportError, OSError, ValueError):
         pass
-    return max(16, min(wanted, soft - used - 64))
+    spare = 64 if soft < 2048 else 256
+    return max(16, min(wanted, soft - used - spare))
 
 
-def connected_to_itself(sock):
-    """True when the system happened to give a connection to this device the
-    very port it was connecting to. Nothing is listening there."""
+def connected(sock):
+    """0 for a socket that the system says is connected, or an error number
+    when it is not really."""
     try:
-        return sock.getsockname() == sock.getpeername()
+        if sock.getsockname() != sock.getpeername():
+            return 0
+        # The system happened to give a connection to this device the very
+        # port it was connecting to. Nothing is listening there.
+        return errno.ECONNREFUSED
     except OSError:
-        return False
+        return errno.ETIMEDOUT
+
+
+# Apple systems ask for ECN (a congestion signal) in new connections, and when
+# a device on the same network refuses one, they ignore that and ask again
+# without ECN a second later. With this option a closed port is known at once.
+_TCP_ENABLE_ECN = 0x104
+_CLOSE_AT_ONCE = struct.pack("ii", 1, 0)
 
 
 class Connections:
@@ -1004,6 +1146,15 @@ class Connections:
         sock.close()
         return entry
 
+    @staticmethod
+    def _close_at_once(sock):
+        """Without this, closing an open connection keeps its local port in
+        use for 30 seconds or more, and there are only 16,000."""
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, _CLOSE_AT_ONCE)
+        except OSError:
+            pass
+
     def cancel(self):
         """Ends all attempts. Returns their keys."""
         return [self._drop(sock)[0] for sock in list(self.waiting)]
@@ -1017,15 +1168,25 @@ class Connections:
             return _STATES.get(error.errno, FILTERED)
         try:
             sock.setblocking(False)
+            if DARWIN:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, _TCP_ENABLE_ECN, 0)
+                except OSError:
+                    pass
             code = sock.connect_ex((address, port))
             if code in _IN_PROGRESS:
+                try:
+                    self.selector.register(sock, selectors.EVENT_WRITE)
+                except (OSError, ValueError):
+                    # Its number is above a limit that was lowered meanwhile.
+                    sock.close()
+                    return BUSY
                 self.waiting[sock] = (key, time.monotonic())
-                self.selector.register(sock, selectors.EVENT_WRITE)
                 return None
-            if code == 0 and connected_to_itself(sock):
-                code = errno.ECONNREFUSED
+            if code == 0:
+                code = connected(sock)
+                self._close_at_once(sock)
         except OSError as error:
-            self.waiting.pop(sock, None)
             code = error.errno
         sock.close()
         return OPEN if code in (0, errno.EISCONN) else _STATES.get(code, FILTERED)
@@ -1038,18 +1199,21 @@ class Connections:
         oldest = next(iter(self.waiting.values()))[1]
         wait = max(0.0, min(wait, oldest + self.timeout - time.monotonic()))
         results = []
-        for event, _ in self.selector.select(wait):
+        events = self.selector.select(wait)
+        # Answers that come while these are dealt with are still in time.
+        now = time.monotonic()
+        for event, _ in events:
             sock = event.fileobj
             try:
                 code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
             except OSError as error:
                 code = error.errno
-            if code == 0 and connected_to_itself(sock):
-                code = errno.ECONNREFUSED
+            if code == 0:
+                code = connected(sock)
+                self._close_at_once(sock)
             key, started = self._drop(sock)
             state = OPEN if code == 0 else _STATES.get(code, FILTERED)
-            results.append((key, state, time.monotonic() - started))
-        now = time.monotonic()
+            results.append((key, state, now - started))
         while self.waiting:
             sock, (key, started) = next(iter(self.waiting.items()))
             age = now - started
@@ -1068,6 +1232,12 @@ class ScanResult:
         self.counts = collections.Counter()
         # Why the scan gave up: UNREACHABLE, DENIED, NO_NETWORK or BUSY.
         self.problem = None
+        # Not every answer came through: the device limits how many it gives,
+        # or packets kept getting lost. So silence does not mean that a
+        # firewall hides a port.
+        self.unsure = False
+        self.pings = False         # it answers pings
+        self.silent = 0            # ports without an answer when the scan was stopped
 
     def record(self, port, state):
         self.states[port] = state
@@ -1083,127 +1253,1030 @@ class ScanResult:
 def wait_for_wifi(on_network, progress):
     """Waits for the Wi-Fi to come back. False when it stays away."""
     progress.update("  Waiting for the Wi-Fi...", force=True)
-    started = time.monotonic()
-    while time.monotonic() - started <= LOST_TIME:
+    started = before = time.monotonic()
+    while True:
         if STOP.check():
             raise Stopped()
         if on_network():
             return True
+        now = time.monotonic()
+        if now - before > PAUSE_GAP:
+            started = now  # iOS paused the app meanwhile
+        if now - started > LOST_TIME:
+            return False
+        before = now
         time.sleep(0.25)
-    return False
 
 
-def scan_ports(result, ports, limit, progress, timeout=SCAN_TIMEOUT, retries=SCAN_RETRIES, on_network=None):
-    """Connects to each port of one device, a few at a time at first and more
-    as answers come back. Fills in `result` as it goes, so that what was
-    found is kept when the user stops. Open ports are printed when found.
-    `on_network`, if given, tells whether the Wi-Fi is still there: without
-    it, connections may leave over mobile data and simply get no answer."""
-    queue = collections.deque(ports)
-    tries = collections.Counter()
-    pauses = collections.Counter()
-    window = min(INITIAL_WINDOW, limit)
-    most = limit
-    unreachable = denied = answered = 0
-    stuck_since = gone_since = gone_last = None
-    told_paused = False
-    checked = time.monotonic()
-    losses = 0
-    with Connections(timeout) as connections:
-        while queue or len(connections):
+class Heartbeat:
+    """Asks the device being scanned for a sign of life many times a second,
+    to learn how long its answers take and whether packets get lost. By ping,
+    or if it ignores those, by connecting to a port that has answered. Any one
+    of these may stop working while the device is fine, so others are tried
+    before it counts as silent."""
+
+    def __init__(self, address, near):
+        self.address = address
+        self.knock_every = KNOCK_EVERY if near else KNOCK_EVERY_FAR
+        self.port = None       # the one to knock on
+        self.worth = 0         # how good it is for that
+        self.others = collections.deque(maxlen=8)  # more that answered
+        # While waiting for a silent device: whose turn it is to be asked, who
+        # answered as [(port or "ping", time sent)], and when the first did.
+        self.waiting = False
+        self.turn = 0
+        self.answers = []
+        self.answered_at = None
+        self.open_ports = []       # for testing connections beside the pings
+        self.rare_ports = []       # the same, but to be used rarely
+        self.refused = []          # some that refused connections, for when none is open
+        self.mute = set()          # ports that did not answer the last knock
+        self.tests = {}            # port -> [tests, how many of them failed]
+        self.pinged = self.unheard = 0  # pings, and how many of them got lost
+        self.ponged = False        # it has ever answered one
+        self.pings = False     # it answers pings
+        self.sent = collections.OrderedDict()  # number -> (time sent, whether it counts)
+        self.ended = []
+        self.number = 0
+        self.due = 0.0
+        self.passed = 0        # connections opened since the last one
+        self.skip = None       # how many more to let pass before the next
+        self.longest = HEARTBEAT_WAIT if near else HEARTBEAT_WAIT_FAR
+        self.knocks = Connections(self.longest)
+        self.identifier = random.randint(1, 0xFFFF)
+        self.sock = None
+        self.may_ping = near   # further away that looks like an attack
+        self.may_knock = True
+        self.open()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.knocks.__exit__()
+        self.close()
+
+    def close(self):
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+        self.sent.clear()
+
+    def open(self):
+        """Also called after a pause: iOS may have closed the socket."""
+        self.close()
+        if self.may_ping:
+            try:
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+                self.sock.setblocking(False)
+            except OSError:
+                self.close()
+
+    def works(self):
+        return self.pings or self.port is not None
+
+    def answered(self, port, is_open):
+        """Remembers a port to knock on."""
+        if not self.may_knock or is_open and port in PRINTER_PORTS:
+            return
+        if is_open and port not in GOOD_TO_KNOCK:
+            if len(self.rare_ports) < 8:
+                self.rare_ports.append(port)
+            return
+        if is_open and len(self.open_ports) < 8:
+            self.open_ports.append(port)
+        if not is_open and len(self.refused) < 8:
+            self.refused.append(port)
+        # Refusals may be limited.
+        worth = 2 if is_open else 1
+        if worth > self.worth:
+            if self.port is not None:
+                self.others.append(self.port)
+            self.port, self.worth = port, worth
+        elif len(self.others) < self.others.maxlen:
+            self.others.append(port)
+
+    def drop_port(self):
+        """Only this one does not answer any more. Returns whether there is
+        another to knock on."""
+        self.knocks.cancel()
+        self.port = self.others.popleft() if self.others else None
+        return self.port is not None
+
+    def stop_pings(self):
+        """For a device that answers only some pings, however slowly they
+        come."""
+        self.may_ping = self.pings = False
+        self.close()
+
+    def only_knock(self):
+        """For a device that answers pings but not all connections: only the
+        latter tell when it gets too many. Returns whether a port is known
+        that can be used for that."""
+        if not self.open_ports:
+            return False
+        self.stop_pings()
+        self.knocks.cancel()
+        self.tests = {}
+        self.port = self.open_ports[0]
+        self.others = collections.deque(self.open_ports[1:], maxlen=self.others.maxlen)
+        return True
+
+    def ping_again(self):
+        """Those ports do not answer at all any more, so they are no use."""
+        self.knocks.cancel()
+        self.open_ports = []
+        self.port = None
+        self.others.clear()
+        self.may_ping = self.pings = True
+        self.open()
+
+    def stop(self):
+        """For a device that takes only so many connections a second: the
+        knocks would use them up."""
+        self.may_knock = False
+        self.port = None
+        self.others.clear()
+        self.knocks.cancel()
+        self.ended = []
+
+    def beat(self, now, sending, waiting=None):
+        """Called before every connection that is opened, and when none can
+        be. Sends a heartbeat when one is due, at a random place among the
+        connections: one sent in between the bursts gets through more easily
+        than they do, and tells nothing about losses. `waiting`: for so many
+        seconds the device has been silent. Then it is asked in every way
+        there is, but less and less often, as that may be what keeps it
+        silent."""
+        self.waiting = waiting is not None
+        if now < self.due:
+            self.passed += sending
+            return
+        if self.skip is None:
+            self.skip = random.randrange(self.passed + 1)
+        if (self.skip or not sending) and now - self.due < max(0.1, self.knock_every / 2):
+            self.skip -= sending and self.skip > 0
+            return
+        self.passed = 0
+        self.skip = None
+        self.number = (self.number + 1) % 0x10000
+        self.due = now + max(PING_EVERY if self.pings else self.knock_every, min(0.5, (waiting or 0.0) / 10))
+        # (Not right behind a ping: where a queue is full, that one takes the
+        # last place.)
+        test = self.port_to_test() if self.pings and sending and not self.waiting else None
+        if self.sock and test is None:
+            try:
+                self.sock.sendto(echo_request(self.identifier, self.number, ICMP_PAYLOAD), (self.address, 0))
+                self.sent[self.number] = (now, sending)
+            except OSError as error:
+                if error.errno in (errno.EPIPE, errno.ENOTCONN, errno.EBADF):
+                    self.open()  # iOS closed it
+                else:
+                    self.sent[self.number] = (now, sending)  # as good as lost
+        port = test
+        if self.port is not None and self.waiting:
+            port = ([self.port] + list(self.others))[self.turn % (1 + len(self.others))]
+            self.turn += 1
+        elif not self.pings:
+            port = self.port
+        if port is not None:
+            state = self.knocks.start(self.address, port, (now, sending, port))
+            if state is not None:
+                self._knocked(now, sending, port, state, 0.0)
+
+    def port_to_test(self):
+        """Now and then, an open port to see whether connections get through
+        like the pings."""
+        if self.open_ports:
+            if self.number % PINGS_A_KNOCK == 0:
+                return self.open_ports[self.number // PINGS_A_KNOCK % len(self.open_ports)]
+        return None
+
+    def controls(self):
+        """Ports that answered before, to be tried again among others."""
+        ports, count = [port for port in self.open_ports if port not in self.mute], CONTROLS
+        if not ports:
+            ports, count = self.rare_ports, min(CONTROLS, CAREFUL_CONTROLS * len(self.rare_ports))
+        if not ports:
+            ports, count = self.refused, REFUSING_CONTROLS if self.refused else 0
+        return [ports[number % len(ports)] for number in range(count)]
+
+    def test(self, port, answered):
+        counts = self.tests.setdefault(port, [0, 0])
+        counts[0] += 1
+        counts[1] += not answered
+
+    def heard(self, now, wait=None):
+        """The heartbeats that ended, as [(time sent, seconds it took or None
+        when lost, whether it counts for losses)]. They are lost after `wait`
+        seconds."""
+        self.answers = self.answers if self.waiting else []
+        wait = wait or self.longest
+        self.knocks.timeout = wait
+        for (sent, counts, port), state, seconds in self.knocks.finished(0):
+            self._knocked(sent, counts, port, state, seconds)
+        ended, self.ended = self.ended, []
+        if self.sock:
+            ended += self._pongs(now, wait)
+        return ended
+
+    def _knocked(self, sent, counts, port, state, seconds):
+        answered = state in (OPEN, CLOSED)
+        if answered:
+            self.answers.append((port, sent))
+        if state == INTERRUPTED:
+            return
+        if answered:
+            self.mute.discard(port)
+        else:
+            self.mute.add(port)
+        if not self.pings:
+            self.ended.append((sent, seconds if answered else None, counts))
+        elif not self.waiting and port in self.open_ports:
+            self.test(port, answered)
+
+    def connections_fail(self):
+        """Whether ports that answered do not any more, though not because
+        packets get lost. (If only one of them fails, that one has a limit of
+        its own.)"""
+        share = 0.25 + 2 * self.unheard / max(1, self.pinged)
+        tested = sum(tests for tests, _ in self.tests.values())
+        failed = sum(failures for _, failures in self.tests.values())
+        return (failed > 1 and failed > share * tested
+                and not any(tests > 2 and failures <= share * tests for tests, failures in self.tests.values()))
+
+    def wait(self):
+        """The device went quiet: it is asked in every way from now on."""
+        self.tests = {}
+        self.pinged = self.unheard = 0
+        self.turn = 0
+        self.answers = []
+        self.answered_at = None
+
+    def back(self, now):
+        """None until the device answers again, then (when it was sent what it
+        answered, whether it answers the same way as before). If it does not,
+        it is asked the way it now answers from here on."""
+        self.heard(now)
+        if not self.answers:
+            return None
+        for way, sent in self.answers:
+            if way == ("ping" if self.pings else self.port):
+                self.due = 0.0
+                return sent, True
+        if self.answered_at is None:
+            # The old way gets one more chance: packets may have been stuck.
+            self.answered_at = now
+            self.turn = 0
+            self.due = 0.0
+        if now - self.answered_at < 0.3:
+            return None
+        port, sent = self.answers[0]
+        if port != self.port:
+            if port in self.others:
+                self.others.remove(port)
+            if self.port is not None:
+                self.others.append(self.port)
+            self.port = port
+        if self.pings:
+            self.stop_pings()
+        self.due = 0.0
+        return sent, False
+
+    def _pongs(self, now, wait):
+        ended = []
+        while True:
+            try:
+                data, source = self.sock.recvfrom(2048)
+            except OSError:
+                break
+            reply = parse_echo_reply(data)
+            if reply is None or source[0] != self.address or (DARWIN and reply[0] != self.identifier):
+                continue
+            entry = self.sent.pop(reply[1], None)
+            if entry is not None:
+                self.pings = self.ponged = True
+                ended.append((entry[0], now - entry[0], entry[1]))
+                self.answers.append(("ping", entry[0]))
+        newest = max((entry[0] for entry in ended), default=None)
+        while self.sent:
+            number, (sent, counts) = next(iter(self.sent.items()))
+            overtaken = newest is not None and newest - sent > 2.5 * PING_EVERY
+            if not overtaken and now - sent < wait:
+                break
+            del self.sent[number]
+            # Until the first answer, they say nothing: many devices ignore
+            # pings.
+            if self.pings:
+                ended.append((sent, None, counts))
+        if not self.waiting:
+            self.pinged += len(ended)
+            self.unheard += sum(seconds is None for _, seconds, _ in ended)
+        return ended
+
+
+class Router:
+    """How many more connections may stay without an answer beyond this
+    network (see FAR_UNANSWERED). Kept from one scan to the next."""
+
+    def __init__(self):
+        self.left = FAR_UNANSWERED
+        self.updated = None
+
+    def tokens(self, now):
+        passed = now - self.updated if self.updated is not None else 0
+        return min(FAR_UNANSWERED, self.left + passed * FAR_RATE)
+
+
+ROUTER = Router()
+
+
+class Pace:
+    """How many connections to open when, and how long to wait for answers."""
+
+    def __init__(self, near, now):
+        self.near = near
+        self.gentle = None         # a fixed speed
+        self.tokens = BURST if near else ROUTER.tokens(now)
+        self.updated = now
+        # How long answers take, on average, and how much that varies: those
+        # to heartbeats, and to connections, which may take much longer.
+        self.times = [None, None]
+        self.recent = collections.deque(maxlen=10)  # heartbeats since it slowed down: (time sent, lost)
+        self.lately = collections.deque(maxlen=100)  # the same, but more of them
+        self.beats = []            # all heartbeats that count for the doubt: (time sent, lost)
+        self.limit = 1 << 20       # how many can be in flight
+        self.cap = TOP_RATE
+        self.patience = 2.0        # seconds without losses until it dares to go faster again
+        self.blind_top = BLIND_RATE
+        self.restart(now)
+
+    def restart(self, now):
+        """Starts slowly again."""
+        self.rate = START_RATE if self.near else FAR_RATE
+        self.top = TOP_RATE
+        self.growth = 1.5
+        self.held = 0.0            # how long attempts last, on average
+        self.blind = True          # no heartbeats yet
+        self.heard = False         # one was answered since the speed was looked at
+        self.ignore(now)
+        self.looked = now
+
+    def ignore(self, now):
+        """Heartbeats until now say nothing about the speed."""
+        self.recent.clear()
+        self.lately.clear()
+        self.slowed = now
+
+    def be_gentle(self, rate):
+        self.gentle = rate
+        self.tokens = 0
+
+    def measure(self, seconds, connection=False):
+        if self.times[connection] is None:
+            self.times[connection] = seconds, seconds / 2
+        else:
+            average, spread = self.times[connection]
+            error = seconds - average
+            self.times[connection] = average + error / 8, spread + (abs(error) - spread) / 4
+
+    def wait(self, tries):
+        """How long to wait for an answer on the try after `tries` others."""
+        seconds = max((average + 4 * spread for average, spread in filter(None, self.times)), default=FIRST_WAIT)
+        seconds = max(seconds, LEAST_WAIT if self.near else LEAST_WAIT_FAR)
+        return min(MOST_WAIT, seconds * (2 if tries else 1))
+
+    def careful(self, speed, now):
+        """After a long silence, which came at this speed: perhaps it was too
+        much for the device."""
+        self.top = max(START_RATE, speed / 2)
+        self.slowed = now
+        self.patience *= 4
+
+    def heartbeat(self, sent, seconds, counts):
+        self.blind = False
+        if seconds is not None:
+            self.measure(seconds)
+        if not counts:
+            return
+        self.beats.append((sent, seconds is None))
+        if sent >= self.slowed:
+            self.recent.append((sent, seconds is None))
+            self.lately.append((sent, seconds is None))
+            self.heard = self.heard or seconds is not None
+
+    def losing(self):
+        return sum(lost for _, lost in self.recent) >= 3
+
+    def hopeless(self, now):
+        """At the lowest speed too many heartbeats still get lost."""
+        if self.rate > LEAST_RATE or now - self.slowed < HOPELESS_AFTER:
+            return False
+        lately = [lost for sent, lost in self.lately if sent > now - HOPELESS_AFTER]
+        return len(lately) >= 5 and sum(lately) >= HOPELESS * len(lately)
+
+    def forget(self, now):
+        """The losses were not those of the Wi-Fi, after all."""
+        self.beats = []
+        self.restart(now)
+
+    def forgive(self, since):
+        """What was lost after `since` is made up for."""
+        self.beats = [beat for beat in self.beats if beat[0] < since]
+
+    def slow_down(self, now):
+        """Slows down when packets are getting lost. Returns since when, or
+        None. Afterwards the speed stays a little below the one that was too
+        much for a while, in case that was not something else."""
+        if not self.losing() or self.rate <= LEAST_RATE:
+            return None
+        since = min(sent for sent, lost in self.recent if lost) - KNOCK_EVERY
+        count = sum(lost for _, lost in self.recent)
+        self.top = 0.9 * self.rate
+        self.rate = max(LEAST_RATE, self.rate * min(0.7, max(0.3, 1 - count / len(self.recent))))
+        self.growth = 1.02
+        self.ignore(now)
+        self.looked = now
+        self.heard = False
+        return since
+
+    def allowed(self, now):
+        """How many connections may be opened now."""
+        speed = self.speed()
+        most = min(BURST, max(8, speed * PING_EVERY)) if self.near else FAR_UNANSWERED
+        self.tokens = min(most, self.tokens + (now - self.updated) * speed)
+        self.updated = now
+        if self.near and now - self.looked >= PACE_STEP:
+            self.looked = now
+            self.top = min(TOP_RATE, self.top * 1.001)
+            calm = len(self.recent) == self.recent.maxlen and not any(lost for _, lost in self.recent)
+            if self.top < TOP_RATE and calm and now - self.slowed > self.patience:
+                # Perhaps the Wi-Fi was just away for a moment.
+                self.top, self.growth = TOP_RATE, 1.1
+                self.patience *= 2
+            if self.blind:
+                self.rate = min(self.blind_top, self.top, self.rate * self.growth)
+            elif self.heard and not any(lost for _, lost in self.recent):
+                self.rate = max(self.rate, min(self.top, self.rate * self.growth))
+            self.heard = False
+        return min(int(self.tokens), BURST if self.near else FAR_BURST)
+
+    def speed(self):
+        """Not much faster than attempts end and make room for others: those
+        that were sent in one go also time out together, and would be sent
+        again in one go."""
+        speed = self.gentle or min(self.rate, self.cap)
+        return min(speed, max(LEAST_RATE / 10, 1.2 * self.limit / self.held)) if self.held else speed
+
+    def opened(self):
+        self.tokens -= 1
+        self.remember()
+
+    def remember(self):
+        if not self.near:
+            ROUTER.left, ROUTER.updated = self.tokens, self.updated
+
+    def closed(self, answered, seconds):
+        """An attempt ended. Beyond the router only unanswered ones count."""
+        self.held += (seconds - self.held) / 64
+        if answered and not self.near and not self.gentle:
+            self.tokens = min(FAR_UNANSWERED, self.tokens + 1)
+            self.remember()
+
+    def next_in(self):
+        """Seconds until a few more connections may be opened."""
+        return max(0.0, (min(8, 1 + self.speed() / 500) - self.tokens) / self.speed())
+
+    def doubt(self, since):
+        """The chance that a packet got lost in the round that began at
+        `since`: as in all of them together, or worse."""
+        shares = [0.02]
+        for start in (0.0, since):
+            lost = [was_lost for sent, was_lost in self.beats if sent >= start]
+            # As if ten more had been sent and 2% of them lost: a few
+            # heartbeats do not prove much, and that much gets lost on any
+            # Wi-Fi.
+            shares.append((sum(lost) + 0.2) / (len(lost) + 10))
+        return max(shares)
+
+
+class PortScan:
+    """Connects to each port of one device. Every port is tried once, the
+    common ones first; those that did not answer are tried again in a second
+    round, when whatever went wrong the first time has passed. More rounds
+    follow while ports still answer late or packets keep getting lost."""
+
+    def __init__(self, result, ports, limit, progress, near, on_network):
+        self.result = result
+        self.limit = self.most = limit if near else min(limit, FAR_CONNECTIONS)  # connections at once
+        self.progress = progress
+        self.near = near
+        self.on_network = on_network
+        self.common = {}           # port -> its place among the common ones
+        for port in DISCOVERY_PORTS + TOP100 + TOP1000:
+            self.common.setdefault(port, len(self.common))
+        self.queue = collections.deque(sorted(ports, key=self.place))
+        self.tries = 0             # of every port, in the rounds before this one
+        self.round_size = len(self.queue)
+        self.silent = []           # (port, time tried) for those that did not answer in this round
+        self.doubt = 1.0           # the chance that all tries of a port were lost
+        self.late = 0              # ports that answered after silence, in this round
+        # It may have been asleep until it was met: then tries before that
+        # do not make an answer late.
+        self.woke = 0.0            # when what it answered first was sent
+        self.woke_in = 0           # in the round after so many
+        self.early = ()            # ports tried before it, in that round
+        self.pauses = collections.Counter()
+        self.told_paused = False
+        self.unreachable = self.denied = self.answered = 0
+        self.stuck_since = self.gone_since = self.gone_last = None
+        self.losses = 0            # times the Wi-Fi went away
+        self.quiets = 0            # times the device went quiet
+        self.signs = 0             # heartbeats answered since the last time
+        self.gaps = 0              # the same, for a moment
+        now = time.monotonic()
+        self.checked = self.warming = self.stepped = self.round_started = now
+        self.clock = time.time()
+        self.seen = now            # the last sign of life
+        self.proof = now           # when the packet it answered was sent
+        self.alive = now           # the same, or when the scan started over
+        self.warm = False
+        self.met = False           # it gave a sign of life
+        self.speed = 0.0           # how fast the scan went at the last one
+        self.hold = False          # wait a moment before going on
+        self.slower = False        # it limits connections, so these are its sign of life, not pings
+        self.limited = False       # it takes fewer of them than the slowest speed
+        self.dropped = 0           # ports that did not answer knocks any more
+        self.controls = []         # open ports tried again in this round
+        self.patient = False       # whether this round has the longest wait
+        self.patience = 0          # how many such rounds there were
+        self.aside = []            # silent ports left out of them
+        self.pace = Pace(near, now)
+        self.pace.cap = max(START_RATE, len(self.queue) / LEAST_ROUND)
+
+    def place(self, port):
+        return self.common.get(port, 1 << 20)
+
+    def run(self):
+        """Fills in the result as it goes, so that what was found is kept
+        when the user stops, or the scan gives up."""
+        with Connections(FIRST_WAIT) as self.connections, \
+                Heartbeat(self.result.address, self.near) as self.heartbeat:
+            complete = False
+            try:
+                while self.result.problem is None:
+                    if STOP.check():
+                        raise Stopped()
+                    if self.queue or len(self.connections):
+                        self.step()
+                    elif not self.next_round():
+                        break
+                complete = self.result.problem is None
+            finally:
+                for port, tried in self.aside + self.silent if self.tries else ():
+                    # After the last sign of life, silence means nothing.
+                    if port not in self.result.states and (
+                            complete or tried < self.proof or not self.heartbeat.works()):
+                        self.result.record(port, FILTERED)
+                self.result.pings = self.heartbeat.ponged
+                # Those that were tried, but not often enough to tell.
+                self.result.silent = (len(self.silent) if not self.tries
+                                      else self.result.total - len(self.result.states))
+                if not complete and (self.tries >= TRIES or self.late):
+                    self.result.unsure = True  # more rounds were to come
+
+    def was_paused(self):
+        """Whether iOS paused the app since the last call. (The first clock
+        may stand still while the phone is locked.)"""
+        before = self.stepped, self.clock
+        self.stepped, self.clock = time.monotonic(), time.time()
+        return self.stepped - before[0] > PAUSE_GAP or self.clock - before[1] > PAUSE_GAP
+
+    def step(self):
+        before = self.stepped
+        paused = self.was_paused()
+        now = self.stepped
+        if paused:
+            if PHONE and not self.told_paused:
+                self.told_paused = True
+                self.progress.line("  (Was paused in the background.)")
+            self.start_over(before)
+        if self.on_network and (paused or now - self.checked > WIFI_CHECK):
+            if not self.wifi_is_there():
+                return
+            now = self.checked = time.monotonic()
+        for sent, seconds, counts in self.heartbeat.heard(now, self.heartbeat_wait()):
+            self.pace.heartbeat(sent, seconds, counts)
+            if seconds is not None:
+                self.signs += 1
+                self.sign_of_life(now, sent)
+        if self.heartbeat.works() and now - self.alive > (QUIET_TIME if self.near else QUIET_TIME_FAR):
+            self.wait_for_device()
+            return
+        if self.near:
+            since = self.pace.slow_down(now)
+            if since is not None:
+                self.take_back(since)
+            elif self.pace.hopeless(now):
+                self.give_up_heartbeat(now)
+        self.connections.timeout = self.pace.wait(self.tries)
+        self.pace.limit = self.limit
+        results = self.send(now)
+        wait = 0.25
+        if results:
+            wait = 0
+        elif self.queue and len(self.connections) < self.window(now):
+            wait = min(wait, max(0.001, self.pace.next_in()))
+        elif self.near:
+            wait = PING_EVERY
+        if len(self.connections):
+            results += self.connections.finished(wait)
+        else:
+            time.sleep(wait)
+        for port, state, seconds in results:
+            if self.result.problem is None:
+                self.settle(port, state, seconds)
+        if self.hold:
+            self.hold = False
+            time.sleep(0.05)
+        if not self.answered and self.denied >= 3:
+            self.result.problem = DENIED
+        elif not self.answered and self.unreachable >= UNREACHABLE_LIMIT:
+            self.result.problem = UNREACHABLE
+        self.show_progress()
+
+    def heartbeat_wait(self):
+        return min(self.heartbeat.longest, 2 * self.pace.wait(0))
+
+    def window(self, now):
+        """The most connections in flight now."""
+        if not self.warm and now - self.warming > WARM_UP:
+            self.warm = True
+        return int(self.limit) if self.warm else INITIAL_WINDOW
+
+    def send(self, now):
+        """Opens the connections that are due. Returns the attempts that
+        ended at once."""
+        results = []
+        count = min(self.window(now) - len(self.connections), self.pace.allowed(now), len(self.queue))
+        if count < 1:
+            self.heartbeat.beat(now, False)
+        for _ in range(count):
+            self.heartbeat.beat(now, True)
+            port = self.queue.popleft()
+            self.pace.opened()
+            state = self.connections.start(self.result.address, port, port)
+            if state is not None:
+                results.append((port, state, 0.0))
+                if state not in (OPEN, CLOSED):
+                    break
+        return results
+
+    def settle(self, port, state, seconds):
+        """Deals with an attempt that ended."""
+        now = time.monotonic()
+        self.pace.closed(state in (OPEN, CLOSED), seconds)
+        if state == UNREACHABLE and self.answered and seconds == 0.0:
+            # The device went quiet, and for a while the system does not even
+            # try. Wait for it to come back.
+            self.queue.appendleft(port)
+            if self.gone_since is None or now - self.gone_last > GONE_GAP:
+                self.gone_since = now
+            self.gone_last = now
+            if now - self.gone_since > GONE_TIME:
+                self.result.problem = UNREACHABLE
+            self.hold = True
+            return
+        if state in (BUSY, NO_NETWORK):
+            # Try the port again shortly, with fewer at once when there are
+            # too many; give up if it does not pass.
+            self.queue.appendleft(port)
+            if state == BUSY and not self.hold:
+                connection_limit(self.most)  # a-Shell may have lowered it
+                self.limit = max(INITIAL_WINDOW, min(self.limit, len(self.connections) * 0.9))
+            self.stuck_since = self.stuck_since or now
+            if now - self.stuck_since > (10 if self.answered else 3):
+                self.result.problem = state
+            self.hold = True
+            return
+        if state == INTERRUPTED and self.pauses[port] < 3:
+            self.pauses[port] += 1
+            self.queue.append(port)
+            return
+        self.stuck_since = None
+        self.limit = min(self.limit + 0.05, self.most)
+        if state in (OPEN, CLOSED):
+            self.sign_of_life(now, now - seconds)
+            self.gone_since = None
+            self.pace.measure(seconds, True)
+            if port in self.result.states:
+                return  # a control
+            self.answered += 1
+            self.late += self.tries > self.woke_in and port not in self.early
+            self.heartbeat.answered(port, state == OPEN)
+            self.result.record(port, state)
+            if state == OPEN:
+                self.progress.line("  %s%-9s open  %s%s" % (
+                    GREEN, "%d/tcp" % port, SERVICE_NAMES.get(port, ""), RESET))
+            return
+        self.denied += state == DENIED
+        self.unreachable += state == UNREACHABLE
+        self.silent.append((port, now - seconds))
+
+    def silence(self, now, always=False):
+        """Whether nothing has been heard for longer than usual."""
+        return (always or self.heartbeat.works()) and now - self.seen > (GAP_TIME if self.near else GAP_TIME_FAR)
+
+    def sign_of_life(self, now, sent):
+        """The device answered something that was sent at `sent`."""
+        if not self.met:
+            self.met = True
+            asleep = sent - self.alive > 0.1
+            if (self.near or self.result.total <= FAR_AGAIN) and (self.tries or self.silence(now, True)):
+                # It may have been asleep until now, so nothing before counts.
+                # (Far away, starting over could take ten minutes more.)
+                self.begin_again()
+            if asleep:
+                self.woke, self.woke_in = sent, self.tries
+        elif self.silence(now) and self.gaps < MOST_LOSSES:
+            self.gaps += 1
+            self.take_back(self.proof)
+            if self.gaps <= 3:
+                self.pace.ignore(now)  # (it may also answer only one ping a second)
+        self.seen = self.alive = now
+        self.proof = max(self.proof, sent)
+        self.warm = True
+        self.speed = self.pace.speed()
+
+    def next_round(self):
+        """Decides, after a round of tries, whether the silent ports are
+        tried again. Returns True if so."""
+        now = time.monotonic()
+        if self.silent and self.gaps < MOST_LOSSES and (
+                self.silence(now) or self.heartbeat.works() and self.seen < self.round_started):
+            # The round ended without a sign of life, so it says nothing
+            # about the ports.
+            self.gaps += 1
+            since = self.proof
+            if self.still_there():
+                self.take_back(since)
+            else:
+                self.wait_for_device()
+            return True
+        silent = collections.Counter(port for port, _ in self.silent)
+        for port in self.controls:     # some of them several times
+            self.heartbeat.test(port, not silent[port])
+            silent[port] = max(0, silent[port] - 1)
+        self.controls = []
+        self.silent = [entry for entry in self.silent if entry[0] not in self.result.states]
+        if self.patient:
+            self.patient = False
+            self.silent += self.aside
+            self.aside = []
+            if self.answered:
+                self.progress.line("  It answers slowly: starting again.")
+                self.begin_again()
+                return True
+        if (self.heartbeat.pings and self.heartbeat.connections_fail()
+                and len(self.silent) > GENTLE_RATE * GENTLE_TIME and self.heartbeat.only_knock()):
+            if self.still_there():
+                self.slower = True
+                self.progress.line("  It limits connections: going slower.")
+                self.pace.forget(time.monotonic())
+                self.begin_again()
+                return True
+            self.heartbeat.ping_again()
+            self.result.unsure = True  # it may block this phone, or limit that port
+            now = time.monotonic()
+        if self.tries == self.woke_in:
+            self.early = {port for port, tried in self.silent if tried < self.woke}
+        self.tries += 1
+        doubt = self.pace.doubt(self.round_started)
+        self.doubt *= doubt
+        limited = self.tries >= TRIES and (self.limited or self.heartbeat.connections_fail())
+        if not self.silent or self.pace.gentle:
+            return False
+        if limited or self.late > 5 and self.late > 3 * doubt * self.answered and self.late < len(self.silent):
+            # Far more ports answered only now than packets get lost, or open
+            # ones did not answer again: the device gives only so many answers
+            # a second.
+            self.result.unsure = True
+            rate = min(START_RATE, max(GENTLE_RATE, 0.8 * self.late / (now - self.round_started)))
+            self.pace.be_gentle(rate)
+            self.silent.sort(key=lambda entry: self.place(entry[0]))
+            count = int(rate * GENTLE_TIME)
+            for port, _ in self.silent[count:]:
+                self.result.record(port, FILTERED)
+            del self.silent[count:]
+        elif self.tries >= TRIES:
+            very_few = self.result.total <= VERY_FEW_PORTS
+            few = self.tries == TRIES and (
+                very_few or self.met and self.result.total <= (FEW_PORTS if self.near else FEW_PORTS_FAR))
+            if self.heartbeat.ponged and not self.answered and self.patience < 1 + very_few:
+                # Pings may be answered by a part that never sleeps, while
+                # connections have to wait for the rest to wake up.
+                self.patient = True
+                self.patience += 1
+                self.pace.measure(MOST_WAIT, True)
+                self.silent.sort(key=lambda entry: self.place(entry[0]))
+                self.aside = self.silent[PATIENT_PORTS:]
+                del self.silent[PATIENT_PORTS:]
+            # Where one answers late, others may just be later still.
+            elif not (few or self.late or self.doubt > MOST_DOUBT):
+                return False
+            if self.tries >= MOST_TRIES:
+                self.result.unsure = True
+                return False
+            if not self.near and len(self.silent) > FAR_AGAIN:
+                # All of them would take up to ten minutes, so only the
+                # common ones are tried again.
+                for port, _ in self.silent:
+                    if port not in self.common:
+                        self.result.record(port, FILTERED)
+                self.silent = [entry for entry in self.silent if entry[0] in self.common]
+                if not self.silent:
+                    return False
+        self.silent = [port for port, _ in self.silent]
+        if self.tries == 1:
+            self.controls = self.heartbeat.controls()
+            self.silent += self.controls
+        self.round_size = len(self.silent)
+        if not self.pace.gentle:
+            # A device that takes only so many connections a second would
+            # otherwise spend them on the same ports as before.
+            random.shuffle(self.silent)
+        self.queue.extend(self.silent)
+        self.pace.cap = max(START_RATE, len(self.queue) / LEAST_ROUND)
+        self.pace.blind_top = BLIND_AGAIN
+        if self.pace.blind:
+            self.pace.rate = min(self.pace.rate, BLIND_AGAIN)
+        self.silent = []
+        self.late = 0
+        self.round_started = now
+        if not self.near:
+            self.heartbeat.due = 0.0
+        return True
+
+    def take_back(self, since):
+        """Forgets the tries made after `since`: they say nothing about the
+        ports."""
+        self.pace.forgive(since)
+        self.queue.extend(self.connections.cancel())
+        while self.silent and self.silent[-1][1] >= since:
+            self.queue.append(self.silent.pop()[0])
+
+    def begin_again(self):
+        """Nothing counts so far but the answers."""
+        self.take_back(0.0)
+        self.queue = collections.deque(sorted(self.queue, key=self.place))
+        self.tries = self.late = 0
+        self.doubt = 1.0
+        self.pace.cap = max(START_RATE, len(self.queue) / LEAST_ROUND)
+        self.pace.blind_top = BLIND_RATE
+        self.round_started = time.monotonic()
+
+    def start_over(self, since):
+        """The same, and starts slowly again."""
+        self.take_back(since)
+        now = time.monotonic()
+        self.warm = False
+        self.warming = self.alive = now
+        self.was_paused()
+        self.stuck_since = None
+        self.pace.restart(now)
+        self.heartbeat.open()
+
+    def wifi_is_there(self):
+        """False after Wi-Fi was away. Without it, connections may leave over
+        mobile data and simply get no answer."""
+        if self.on_network():
+            return True
+        self.losses += 1
+        if self.losses > MOST_LOSSES or not wait_for_wifi(self.on_network, self.progress):
+            self.result.problem = NO_NETWORK
+        self.start_over(self.checked)
+        self.checked = self.stepped
+        return False
+
+    def still_there(self):
+        """Asks the device for a sign of life, for two seconds at most."""
+        now = time.monotonic()
+        until = now + 2
+        self.heartbeat.due = 0.0
+        while now < until and not STOP.check():
+            self.was_paused()
+            self.heartbeat.beat(now, False)
+            answered = [sent for sent, seconds, _ in self.heartbeat.heard(now) if seconds is not None]
+            if answered:
+                self.seen = self.alive = now
+                self.proof = max(answered)
+                return True
+            time.sleep(0.02)
+            now = time.monotonic()
+        return False
+
+    def give_up_heartbeat(self, now):
+        """The device seems to answer only so many pings, or connections to
+        one port. Goes on with the next best sign of life."""
+        if self.slower:
+            # Going slowly did not help.
+            self.slower, self.limited = False, True
+            self.heartbeat.ping_again()
+        elif self.heartbeat.pings:
+            self.heartbeat.stop_pings()
+        else:
+            self.dropped += 1
+            # Not one port after another: then it is the device.
+            self.limited = self.dropped > 2
+            if self.limited or not self.heartbeat.drop_port():
+                self.heartbeat.stop()
+        if self.heartbeat.works():
+            self.pace.restart(now)  # the doubt stays: it may be the Wi-Fi after all
+        else:
+            self.pace.forget(now)
+            self.result.unsure = True  # losses go unnoticed from now on
+
+    def wait_for_device(self):
+        """The device answers nothing any more, so silence says nothing about
+        its ports. Waits for it to come back."""
+        self.progress.update("  Waiting for the device...", force=True)
+        top, growth = self.pace.top, self.pace.growth
+        self.heartbeat.wait()
+        self.start_over(self.proof)
+        started = time.monotonic()
+        self.quiets += 1
+        if self.quiets > MOST_LOSSES:
+            self.result.problem = UNREACHABLE
+        while self.result.problem is None:
             if STOP.check():
                 raise Stopped()
-            if on_network and time.monotonic() - checked > WIFI_CHECK:
-                if not on_network():
-                    # The attempts in flight say nothing about the ports.
-                    queue.extend(connections.cancel())
-                    losses += 1
-                    if losses > MOST_LOSSES or not wait_for_wifi(on_network, progress):
-                        result.problem = NO_NETWORK
-                        return
-                    window = min(INITIAL_WINDOW, limit)
-                    stuck_since = None
-                checked = time.monotonic()
-            results = []
-            for _ in range(window - len(connections)):
-                if not queue:
-                    break
-                port = queue.popleft()
-                state = connections.start(result.address, port, port)
-                if state is not None:
-                    results.append((port, state, 0.0))
-                    if state not in (OPEN, CLOSED):
-                        break
-            results += connections.finished(0 if results else 0.25)
-            for port, state, seconds in results:
-                if state == UNREACHABLE and answered and seconds == 0.0:
-                    # The device went quiet, and for a while the system does
-                    # not even try. Wait for it to come back.
-                    queue.appendleft(port)
-                    now = time.monotonic()
-                    if gone_since is None or now - gone_last > GONE_GAP:
-                        gone_since = now
-                    gone_last = now
-                    if now - gone_since > GONE_TIME:
-                        result.problem = UNREACHABLE
-                        return
-                    time.sleep(0.05)
-                    continue
-                if state in (BUSY, NO_NETWORK):
-                    # Try the port again shortly, with fewer at once when out
-                    # of file descriptors; give up if it does not pass.
-                    queue.appendleft(port)
-                    if state == BUSY:
-                        limit = max(INITIAL_WINDOW, min(limit, len(connections) + 1))
-                        window = min(window, limit)
-                    now = time.monotonic()
-                    stuck_since = stuck_since or now
-                    if now - stuck_since > (10 if answered else 3):
-                        result.problem = state
-                        return
-                    time.sleep(0.05)
-                    continue
-                if state == INTERRUPTED and pauses[port] < 3:
-                    pauses[port] += 1
-                    queue.append(port)
-                    if not told_paused and PHONE:
-                        told_paused = True
-                        progress.line("  (Was paused in the background.)")
-                    continue
-                stuck_since = None
-                limit = min(limit + 1, most)
-                window = min(window + 1, limit)
-                if state in (OPEN, CLOSED):
-                    answered += 1
-                    gone_since = None
-                    result.record(port, state)
-                    if state == OPEN:
-                        progress.line("  %s%-9s open  %s%s" % (
-                            GREEN, "%d/tcp" % port, SERVICE_NAMES.get(port, ""), RESET))
-                    continue
-                denied += state == DENIED
-                unreachable += state == UNREACHABLE
-                if state == FILTERED and tries[port] < retries:
-                    tries[port] += 1
-                    queue.append(port)
-                    continue
-                result.record(port, FILTERED)
-            if not answered and denied >= 3:
-                result.problem = DENIED
+            now = time.monotonic()
+            if self.was_paused():
+                started = now
+                self.heartbeat.open()
+            self.heartbeat.beat(now, False, now - started)
+            back = self.heartbeat.back(now)
+            if back:
+                self.seen = self.alive = self.warming = now
+                self.proof = max(self.proof, back[0])
+                if not back[1]:
+                    # It only ignores that port or pings, so nothing was lost.
+                    self.pace.forget(now)
+                elif now - started < SHORT_SILENCE:
+                    # Perhaps just packets stuck in a queue: no faster than
+                    # before, then.
+                    self.pace.top, self.pace.growth = top, growth
+                    self.pace.patience *= 2
+                else:
+                    self.pace.careful(self.speed, now)
+                few, self.signs = self.signs < 10, 0
+                if self.quiets > 3 and few and (now - started < SHORT_SILENCE or not self.heartbeat.pings):
+                    # It may answer only a few heartbeats.
+                    self.quiets = 0
+                    self.heartbeat.others.clear()
+                    self.give_up_heartbeat(now)
                 return
-            if not answered and unreachable >= UNREACHABLE_LIMIT:
-                result.problem = UNREACHABLE
+            if (not (self.heartbeat.others or self.heartbeat.pings and self.heartbeat.port is not None)
+                    and now - started > (KNOCK_PATIENCE if self.near else KNOCK_PATIENCE_FAR)):
+                self.give_up_heartbeat(now)
+                self.warming = now
                 return
-            done = len(result.states)
-            progress.update("  %d%%  %d of %d ports, %d open" % (
-                100 * done // max(1, result.total), done, result.total, result.count(OPEN)))
+            if now - started > GONE_TIME:
+                self.result.problem = UNREACHABLE
+            elif self.on_network and now - self.checked > WIFI_CHECK:
+                if not self.wifi_is_there():
+                    return
+                self.checked = now
+            time.sleep(0.02)
+
+    def show_progress(self):
+        """A port that was silent once counts as half done."""
+        total = max(1, self.result.total)
+        left = len(self.queue) + len(self.connections)
+        left = left + len(self.silent) / 2 if self.tries == 0 else max(0, left - len(self.controls)) / 2
+        if self.tries < TRIES:
+            text = "  %d%% of %d ports, %d open" % (100 * (1 - left / total), total, self.result.count(OPEN))
+        else:
+            done = 1 - (len(self.queue) + len(self.connections)) / max(1, self.round_size)
+            text = "  Checking again: %d%%, %d open" % (max(0, 100 * done), self.result.count(OPEN))
+        self.progress.update(text)
 
 
-def find_quiet_hosts(addresses, found, limit, progress):
+def scan_ports(result, ports, limit, progress, near=False, on_network=None):
+    """Scans the ports of one device, `limit` at once at most. `near`: it is
+    on this device's own network. `on_network`, if given, tells whether the
+    Wi-Fi is still there."""
+    PortScan(result, ports, limit, progress, near, on_network).run()
+
+
+def find_quiet_hosts(addresses, found, limit, progress, near=True):
     """For addresses that ignored ping: a device is there if any of a few
     common ports accepts or refuses a connection. Adds {address: seconds} to
     `found`. Every address is asked about one port before any is asked about
-    the next, which gives sleeping phones and laptops time to wake up."""
+    the next, which gives sleeping phones and laptops time to wake up. Goes
+    slowly unless `near`: they are on this device's own network."""
+    pace = None if near else Pace(False, time.monotonic())
+    limit = limit if near else min(limit, FAR_CONNECTIONS)
     addresses = list(addresses)
     attempts = ((address, port) for port in DISCOVERY_PORTS for address in addresses)
     again = collections.deque()
@@ -1217,7 +2290,8 @@ def find_quiet_hosts(addresses, found, limit, progress):
             if STOP.check():
                 raise Stopped()
             results = []
-            while len(connections) < limit and len(results) < 64:
+            allowed = limit if near else pace.allowed(time.monotonic())
+            while len(connections) < limit and len(results) < 64 and allowed > 0:
                 if again:
                     attempt = again.popleft()
                 else:
@@ -1228,15 +2302,24 @@ def find_quiet_hosts(addresses, found, limit, progress):
                     started += 1
                 if attempt[0] in settled:
                     continue
+                allowed -= 1
+                if pace:
+                    pace.opened()
                 state = connections.start(attempt[0], attempt[1], attempt)
                 if state is not None:
                     results.append((attempt, state, 0.0))
                     if state == BUSY:
                         break
-            results += connections.finished(0 if results else 0.25)
+            wait = 0.25 if near or not more or len(connections) >= limit else min(0.25, pace.next_in())
+            if len(connections):
+                results += connections.finished(0 if results else wait)
+            elif more:
+                time.sleep(0 if results else wait)
             busy = False
             for attempt, state, seconds in results:
                 address = attempt[0]
+                if pace:
+                    pace.closed(state in (OPEN, CLOSED), seconds)
                 if state in (OPEN, CLOSED):
                     found.setdefault(address, seconds)
                     settled.add(address)
@@ -2033,7 +3116,7 @@ def find_devices(session):
             problem = ping_sweep(addresses, found, progress=ping_progress)
         if problem != OFFLINE and not (problem == BLOCKED and PHONE):
             quiet = [address for address in addresses if address not in found and address != own]
-            find_quiet_hosts(quiet, found, session.discovery_limit, progress)
+            find_quiet_hosts(quiet, found, session.discovery_limit, progress, on_this_wifi(detected, network))
         if own in addresses:
             add(own)
         for address in found:
@@ -2204,6 +3287,14 @@ def choose_target(session):
     return target
 
 
+def longest_scan(count, limit, near):
+    """Seconds a scan takes when a firewall hides every port."""
+    tries = count * TRIES
+    if near:
+        return count / min(BLIND_RATE, limit / FIRST_WAIT) + count / min(BLIND_AGAIN, limit / (2 * FIRST_WAIT))
+    return max(tries - FAR_UNANSWERED, 0) / FAR_RATE + min(tries, FAR_UNANSWERED) * FIRST_WAIT / FAR_CONNECTIONS
+
+
 def run_scan(session, title, address, ports, label=""):
     detected = detect_network()
     private = is_private(address)
@@ -2220,6 +3311,7 @@ def run_scan(session, title, address, ports, label=""):
         session.without_wifi = confirm("Scan anyway?") is True
         if not session.without_wifi:
             return
+    near = on_this_wifi(detected, address)
     for network in (detected.network if detected else None, nearby, session.saved_network()):
         if network is not None and ipaddress.ip_address(address) in network:
             if not session.local_network_ready(network):
@@ -2233,8 +3325,14 @@ def run_scan(session, title, address, ports, label=""):
         say(device_label(label, "", room))
     note("%s. %s" % (plural(len(ports), "port"), stop_hint()))
     if len(ports) > 1000:
-        worst = len(ports) * (SCAN_RETRIES + 1) * SCAN_TIMEOUT / session.limit
-        note("Up to %d min if a firewall hides ports." % max(1, int(worst / 60 + 0.5)))
+        worst = longest_scan(len(ports), session.limit, near)
+        if worst > 30:
+            # Slow Wi-Fi takes longer than the calculation says.
+            note("%s %d min if a firewall hides ports." % (
+                ("Up to", max(2, worst / 60 + 1)) if near else ("About", max(1, worst / 60 + 0.5))))
+        if not near:
+            note("(Slower than on your own Wi-Fi: faster")
+            note("could overload your router.)")
         if PHONE:
             note("Keep a-Shell on screen meanwhile.")
     STOP.reset()
@@ -2251,8 +3349,8 @@ def run_scan(session, title, address, ports, label=""):
         return any(interface[1] == detected.address for interface in interfaces)
 
     try:
-        scan_ports(result, ports, session.limit, progress,
-                   on_network=on_network if PHONE and private and detected else None)
+        scan_ports(result, ports, session.limit, progress, near,
+                   on_network if PHONE and private and detected else None)
     except (KeyboardInterrupt, Stopped):
         stopped = True
     progress.clear()
@@ -2265,19 +3363,33 @@ def run_scan(session, title, address, ports, label=""):
         warn("Stopped.")
     elif result.problem is not None:
         explain(result, session, elapsed)
-    if stopped or result.problem is not None:
-        if not opened and not closed:
-            return
+    if stopped and result.silent:
+        say("Checked %d of %d ports; %d more" % (len(result.states), result.total, result.silent))
+        say("gave no answer so far.")
+    elif (stopped or result.problem is not None) and (opened or closed):
         say("Checked %d of %d ports." % (len(result.states), result.total))
+    if (stopped or result.problem is not None) and not opened and not closed:
+        return
     if opened:
         say("%s%s%s in %s" % (GREEN, plural(len(opened), "open port"), RESET, elapsed))
     else:
         say("No open ports found (%s)." % elapsed)
-    counts = "%d closed, %d filtered." % (closed, filtered)
+    unsure = result.unsure and filtered
+    counts = "%d closed, %d %s." % (closed, filtered, "no answer" if unsure else "filtered")
     note(counts)
+    if unsure:
+        note("Not every answer came through (a slow")
+        note("device, or weak Wi-Fi), so some of those")
+        note("may be closed, or even open. To be sure")
+        note("of a few ports, use menu option 5.")
     if not opened and not closed:
-        say("The device may be off, or a firewall may")
-        say("hide its ports.")
+        if result.pings:
+            say("The device is on (it answers pings), so")
+            say("a firewall hides its ports. If it was")
+            say("asleep, scan it once more.")
+        else:
+            say("The device may be off, or a firewall may")
+            say("hide its ports.")
 
     lines = []
     if opened:
@@ -2287,6 +3399,8 @@ def run_scan(session, title, address, ports, label=""):
     lines += [""] if opened else ["No open ports found."]
     if len(result.states) < result.total:
         lines.append("Stopped early: checked %d of %d ports." % (len(result.states), result.total))
+        if result.silent:
+            lines.append("%d more gave no answer so far." % result.silent)
     lines.append(counts)
     kind = title.split()[0].lower() if title.endswith("scan") else "ports"
     save_copy("%s_%s" % (kind, address), [title, address] + ([label] if label else []), lines)
@@ -2303,10 +3417,12 @@ def explain(result, session, elapsed):
     elif result.problem == DENIED:
         warn("The system blocked the connections.")
     else:
-        answered = result.count(OPEN) or result.count(CLOSED)
+        answered = result.pings or result.count(OPEN) or result.count(CLOSED)
         warn("%s %s." % (result.address, "stopped answering" if answered else "did not answer"))
         say("The device may be off, asleep or no")
         say("longer on this network.")
+        if answered:
+            say("Or it blocks %s for a while." % THIS_DEVICE)
 
 
 def scan(session, title, ports):
@@ -2383,11 +3499,12 @@ HELP = """
 1  Finds the devices on your Wi-Fi and
    lists them by number.
 2  Checks the 100 most common ports of
-   one device (seconds).
-3  Checks the 1000 most common ports
-   (under a minute).
-4  Checks all 65535 ports (a minute or
-   two; far longer behind a firewall).
+   one device (a second or two).
+3  Checks the 1000 most common ports (a
+   few seconds).
+4  Checks all 65535 ports (10 seconds to
+   two minutes on your Wi-Fi, 20 minutes
+   or more for an address elsewhere).
 5  Checks the ports you type.
 6  Sets the network to search.
 7  Shows saved results. They are also in
