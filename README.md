@@ -1,16 +1,92 @@
 # Port Scanner (personal iOS build)
 
 A small nmap-inspired port scanner for your own iPhone, with no ads and nothing
-to pay for. It comes in three forms:
+to pay for. It comes in four forms:
 
-- **iSH menu** (next section): real nmap in the free iSH app, driven by a
-  simple numbered menu. Scans from the phone itself, needs no Mac and no
-  re-signing; it is text-only and slower.
+- **a-Shell menu** (next section): a numbered menu in the free a-Shell app.
+  Scans from the phone itself, shows device names, needs no Mac and never
+  expires. Start with this one if you have no Mac.
+- **iSH menu**: the same menu on top of real nmap, in the free iSH app. Also
+  needs no Mac and never expires, but is much slower and shows only the names
+  your router knows.
 - **Web app**: your Mac runs the scanner and serves a page you open in
   Safari. Nothing to install on the phone and no 7-day re-signing, but scans
   run from the Mac, so they cover the Mac's network.
 - **iPhone app**: built in Xcode and signed with a free Apple ID. It scans
   whatever network the phone is on, but must be re-installed every 7 days.
+
+## a-Shell menu (on the iPhone, no Mac needed)
+
+[a-Shell](https://holzschu.github.io/a-Shell_iOS/) is a free, open-source
+terminal app for iPhone and iPad with Python built in. `portscan` is one
+Python file that adds this menu to it:
+
+```
+Port Scanner  192.168.1.0/24
+  1  Find devices on my network
+  2  Quick scan (top 100 ports)
+  3  Standard scan (top 1000)
+  4  Full scan (all ports)
+  5  Custom ports
+  6  Change network
+  7  Saved results
+  h  Help     q  Quit
+Choose:
+```
+
+### Install
+
+1. Install **a-Shell mini** from the App Store (about 0.5 GB) and open it
+   once. The full **a-Shell** (about 2.3 GB) works the same way.
+2. On the iPhone, open
+   [github.com/Chanlim-Choi/portScannerApp](https://github.com/Chanlim-Choi/portScannerApp)
+   in Safari, scroll to this section and tap the copy button on this line:
+
+   ```
+   curl -fsSL --create-dirs -o ~/Documents/bin/portscan https://raw.githubusercontent.com/Chanlim-Choi/portScannerApp/main/a-Shell/portscan.py
+   ```
+
+3. Switch to a-Shell, tap and hold, choose Paste, and press Return. It prints
+   nothing when it worked.
+4. Type `portscan` and press Return. If a-Shell does not know the command,
+   type `python3 ~/Documents/bin/portscan` instead.
+
+Run the line in step 2 again to update. To remove it, type
+`rm ~/Documents/bin/portscan`. Its settings, device list and saved results
+stay; `rm -rf ~/Documents/.portscan ~/Documents/portscan-results` deletes those
+too.
+
+### Use
+
+- Choose **1** first. It searches the Wi-Fi the iPhone is on; **6** sets
+  another network. The first time, iOS asks whether a-Shell may find devices on
+  your local network: tap **Allow**, then press Return. If you tapped Don't
+  Allow, turn it on in Settings > Privacy & Security > Local Network > a-Shell
+  (or a-Shell mini).
+- After the device list, type a device's number to quick-scan it, or use
+  **2** to **5** with a number, an address or a name.
+- Press **Return** to stop a scan; what it found so far is kept. Do not use
+  Ctrl-C in a-Shell: it can leave Python in a bad state until you close and
+  reopen the app.
+- **7** shows saved results. They are also in the Files app, under On My
+  iPhone > a-Shell (or a-Shell mini) > portscan-results.
+- Keep a-Shell on screen while it scans: iOS pauses apps in the background.
+  The screen does not lock by itself until you quit the menu with **q**.
+
+### Limits
+
+- It makes ordinary TCP connections (nmap's `-sT`), because iOS allows nothing
+  else: it finds open, closed and filtered ports, but there is no SYN scan,
+  UDP scan or OS detection.
+- Devices are found by ping, and by trying a few common ports for those that
+  ignore ping. A device that ignores both does not appear.
+- Names come from the device itself (Bonjour, asked directly) or from the
+  router. Many devices give none, and then only the address is shown.
+- **1** searches the 256 addresses around the phone, which is all of a normal
+  home network. If your Wi-Fi is larger it says so; to search more, type the
+  network in **6** (up to 4,096 addresses, a /20).
+- It has been tested on Linux, on a Mac and against stand-in devices, but not
+  yet on a real iPhone.
 
 ## iSH menu (on the iPhone, no Mac needed)
 
@@ -254,6 +330,9 @@ from a Command Prompt in this folder:
 ```
 docker run --rm -v "%cd%:/src:ro" -w /src swift:6.2 swift test --scratch-path /tmp/build
 ```
+
+The a-Shell menu has its own tests. With Docker, from Git Bash, macOS or Linux,
+`bash a-Shell/test.sh` runs it against stand-in devices on a private network.
 
 Every push to GitHub also runs these tests on Linux and builds the iPhone app,
 unsigned, on a macOS runner (`.github/workflows/build.yml`), and checks that

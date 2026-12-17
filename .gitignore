@@ -6,3 +6,4 @@ xcuserdata/
 *.xcuserstate
 .DS_Store
 Web/build/
+__pycache__/

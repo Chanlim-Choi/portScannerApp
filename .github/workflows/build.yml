@@ -40,6 +40,25 @@ jobs:
       - name: Install and drive the menu
         run: docker run --rm --cap-add NET_ADMIN --platform linux/386 -v "$PWD/iSH:/src:ro" "alpine:${{ matrix.alpine }}" sh /src/test.sh
 
+  ashell-menu:
+    # The a-Shell menu (one Python file) against stand-in devices on a
+    # private Docker network: a router, a printer that answers Bonjour, a
+    # device that ignores ping and one that drops everything. Python 3.13 as
+    # in a-Shell, and 3.9 as on a Mac.
+    name: a-Shell menu (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.9']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find devices, scan them and drive the menu
+        run: bash a-Shell/test.sh
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+
   ios-app:
     name: iOS app (unsigned)
     runs-on: macos-15
